@@ -5,7 +5,9 @@ No build step: plain HTML, CSS and JavaScript, with MapLibre GL and fflate kept 
 
 ## V1 features
 
-- **Base maps:** USGS topo, USGS satellite (NAIP), USGS hybrid (imagery + topo lines).
+- **Base maps:** USGS topo; satellite, which switches to full-resolution NAIP (30–60 cm) from zoom 14 up; and hybrid (satellite + contours + roads).
+- **Roads:** USGS roads (highway, county, 4WD), plus the USFS Motor Vehicle Use Map overlay showing Forest Service roads and trails open to vehicles.
+- **State lines:** US Census boundaries, built into the app so they work offline everywhere.
 - **Public land overlay:** BLM Surface Management Agency layer (BLM, USFS, state, etc.). It has detail to zoom 14.
 - **Colorado parcels and owners:** free Colorado OIT public parcel composite. It only covers counties that share their parcels publicly. Tap a parcel to see owner, mailing address, acres and parcel ID.
 - **Offline downloads:** download the box on screen (topo, satellite, hybrid, public land, CO parcels) to the phone. Saved areas can be viewed and deleted.
@@ -21,7 +23,11 @@ No build step: plain HTML, CSS and JavaScript, with MapLibre GL and fflate kept 
 
 | Layer | Source | Cost |
 |---|---|---|
-| Topo / Satellite / Hybrid | USGS The National Map (`basemap.nationalmap.gov`) | Free, public domain |
+| Topo / Satellite overview | USGS The National Map (`basemap.nationalmap.gov`) | Free, public domain |
+| Satellite HD | USGS NAIP Plus image service (`imagery.nationalmap.gov`) | Free, public domain |
+| Contours, roads | USGS (`carto.nationalmap.gov`) | Free |
+| Forest Service roads | USFS MVUM (`apps.fs.usda.gov`) | Free |
+| State lines | US Census via us-atlas, `data/states.geojson` | Free |
 | Public land | BLM SMA cached map service (`gis.blm.gov`) | Free |
 | CO parcels | Colorado OIT `Colorado_Public_Parcels` (`gis.colorado.gov`) | Free (public counties only) |
 

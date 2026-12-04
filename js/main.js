@@ -1,6 +1,6 @@
 import { db, uid } from './db.js';
 import * as G from './geo.js';
-import { LAYERS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist } from './tiles.js';
+import { LAYERS, DL_GROUPS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist } from './tiles.js';
 import { fetchParcels, saveAreaParcels, loadAllStoredParcels, intersectsCO } from './parcels.js';
 import { TYPES, typeById, parseFile, dedupe, toGPX } from './importers.js';
 import { sensors, startGPS, startCompass, compassNeedsPermission, trueHeading } from './sensors.js';
@@ -12,7 +12,7 @@ const maplibregl = window.maplibregl;
 // ---------------- settings ----------------
 const DEFAULTS = {
   contacts: '', name: '', decl: 8, units: 'imperial', wake: true, coordFmt: 'dd',
-  base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45,
+  base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true,
   view: { center: [-107.4, 39.9], zoom: 9 }, nav: null,
 };
 const S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}'));
@@ -50,7 +50,9 @@ const map = new maplibregl.Map({
   style: {
     version: 8,
     sources: {
-      topo: rasterSource('topo'), sat: rasterSource('sat'), hybrid: rasterSource('hybrid'), blm: rasterSource('blm'),
+      topo: rasterSource('topo'), sat: rasterSource('sat'), naip: rasterSource('naip'), contours: rasterSource('contours'),
+      roads: rasterSource('roads'), mvum: rasterSource('mvum'), blm: rasterSource('blm'),
+      states: { type: 'geojson', data: 'data/states.geojson' },
       parcels: { type: 'geojson', data: emptyFC() },
       acc: { type: 'geojson', data: emptyFC() },
       navline: { type: 'geojson', data: emptyFC() },
@@ -61,8 +63,13 @@ const map = new maplibregl.Map({
       { id: 'bg', type: 'background', paint: { 'background-color': '#2B3229' } },
       { id: 'topo', type: 'raster', source: 'topo', layout: { visibility: 'none' } },
       { id: 'sat', type: 'raster', source: 'sat', layout: { visibility: 'none' } },
-      { id: 'hybrid', type: 'raster', source: 'hybrid', layout: { visibility: 'none' } },
+      { id: 'naip', type: 'raster', source: 'naip', minzoom: 14, layout: { visibility: 'none' } },
+      { id: 'contours', type: 'raster', source: 'contours', minzoom: 11, layout: { visibility: 'none' } },
       { id: 'blm', type: 'raster', source: 'blm', paint: { 'raster-opacity': 0.45 } },
+      { id: 'roads', type: 'raster', source: 'roads', minzoom: 8, layout: { visibility: 'none' } },
+      { id: 'mvum', type: 'raster', source: 'mvum', minzoom: 10, layout: { visibility: 'none' } },
+      { id: 'states-casing', type: 'line', source: 'states', paint: { 'line-color': '#000', 'line-opacity': 0.55, 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 12, 6] } },
+      { id: 'states', type: 'line', source: 'states', paint: { 'line-color': '#FFFFFF', 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 12, 2.5], 'line-dasharray': [4, 2] } },
       { id: 'parcel-fill', type: 'fill', source: 'parcels', minzoom: 11, paint: { 'fill-color': '#FFFFFF', 'fill-opacity': 0.04 } },
       { id: 'parcel-line', type: 'line', source: 'parcels', minzoom: 11, paint: { 'line-color': '#FFE066', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.6, 16, 2], 'line-opacity': 0.85 } },
       { id: 'dlbox', type: 'line', source: 'dlbox', paint: { 'line-color': '#FF6B1A', 'line-width': 3, 'line-dasharray': [2, 1] } },
@@ -73,7 +80,7 @@ const map = new maplibregl.Map({
         'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } },
     ],
   },
-  center: S.view.center, zoom: S.view.zoom, maxZoom: 18, minZoom: 4,
+  center: S.view.center, zoom: S.view.zoom, maxZoom: 19, minZoom: 4,
   attributionControl: { compact: true },
   dragRotate: false, pitchWithRotate: false, touchPitch: false,
 });
@@ -88,12 +95,21 @@ const meMarker = new maplibregl.Marker({ element: meEl, rotationAlignment: 'map'
 let meAdded = false;
 
 function applyLayers() {
-  for (const id of ['topo', 'sat', 'hybrid']) map.setLayoutProperty(id, 'visibility', S.base === id ? 'visible' : 'none');
+  if (!['topo', 'sat', 'hybrid'].includes(S.base)) S.base = 'hybrid';
+  const vis = (id, on) => map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
+  const imagery = S.base !== 'topo';
+  vis('topo', !imagery); vis('sat', imagery); vis('naip', imagery);
+  vis('contours', S.base === 'hybrid');
+  vis('roads', S.ovRoads || S.base === 'hybrid');
+  vis('mvum', S.ovMvum);
+  vis('states', S.ovStates); vis('states-casing', S.ovStates);
   map.setLayoutProperty('blm', 'visibility', S.ovBlm ? 'visible' : 'none');
   map.setPaintProperty('blm', 'raster-opacity', S.ovOpacity / 100);
   for (const id of ['parcel-fill', 'parcel-line']) map.setLayoutProperty(id, 'visibility', S.ovParcels ? 'visible' : 'none');
   map.setLayoutProperty('wpts', 'visibility', S.ovWpts ? 'visible' : 'none');
   document.querySelectorAll('#baseSeg button').forEach(b => b.classList.toggle('on', b.dataset.base === S.base));
+  $('ovRoads').checked = S.ovRoads || S.base === 'hybrid'; $('ovRoads').disabled = S.base === 'hybrid';
+  $('ovMvum').checked = S.ovMvum; $('ovStates').checked = S.ovStates;
   $('ovBlm').checked = S.ovBlm; $('ovParcels').checked = S.ovParcels; $('ovWpts').checked = S.ovWpts; $('ovOpacity').value = S.ovOpacity;
   updateLabels();
 }
@@ -316,6 +332,9 @@ $('ovParcels').addEventListener('change', e => {
   S.ovParcels = e.target.checked; save(); applyLayers();
   if (S.ovParcels) { if (map.getZoom() < 13) toast('Zoom in closer to see parcels'); loadViewParcels(); }
 });
+$('ovRoads').addEventListener('change', e => { S.ovRoads = e.target.checked; save(); applyLayers(); });
+$('ovMvum').addEventListener('change', e => { S.ovMvum = e.target.checked; save(); applyLayers(); if (S.ovMvum && map.getZoom() < 10) toast('Zoom in to see Forest Service roads'); });
+$('ovStates').addEventListener('change', e => { S.ovStates = e.target.checked; save(); applyLayers(); });
 $('ovWpts').addEventListener('change', e => { S.ovWpts = e.target.checked; save(); applyLayers(); });
 $('ovOpacity').addEventListener('input', e => { S.ovOpacity = +e.target.value; save(); applyLayers(); });
 $('openDownloadBtn').addEventListener('click', openDownload);
@@ -574,7 +593,8 @@ function visibleBBox() {
   return [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
 }
 function dlLayers() {
-  return [['dlTopo', 'topo'], ['dlSat', 'sat'], ['dlHybrid', 'hybrid'], ['dlBlm', 'blm']].filter(([el]) => $(el).checked).map(([, l]) => l);
+  return [['dlTopo', 'topo'], ['dlSat', 'sat'], ['dlContours', 'contours'], ['dlRoads', 'roads'], ['dlBlm', 'blm']]
+    .filter(([el]) => $(el).checked).flatMap(([, g]) => DL_GROUPS[g]);
 }
 function updateDlBox() {
   dlBBox = visibleBBox();
@@ -593,7 +613,7 @@ async function renderAreas() {
   if (!areas.length) ul.innerHTML = '<li class="muted small">Nothing saved yet.</li>';
   for (const a of areas) {
     const li = document.createElement('li');
-    li.innerHTML = `<span class="grow"><b></b><small>${a.layers.map(l => LAYERS[l] ? LAYERS[l].name : l).join(', ')} · ${Math.round(a.bytes / 1048576)} MB${a.failed ? ` · ${a.failed} tiles missing` : ''}</small></span><button class="btn small">View</button><button class="btn small danger-text">Delete</button>`;
+    li.innerHTML = `<span class="grow"><b></b><small>${[...new Set(a.layers.map(l => LAYERS[l] ? LAYERS[l].name.replace(/ \(.*\)/, '') : l))].join(', ')} · ${Math.round(a.bytes / 1048576)} MB${a.failed ? ` · ${a.failed} tiles missing` : ''}</small></span><button class="btn small">View</button><button class="btn small danger-text">Delete</button>`;
     li.querySelector('b').textContent = a.name;
     const [view, del] = li.querySelectorAll('button');
     view.addEventListener('click', () => { follow = false; map.fitBounds([[a.bbox[0], a.bbox[1]], [a.bbox[2], a.bbox[3]]], { padding: 30 }); });
@@ -616,7 +636,7 @@ function openDownload() {
   renderAreas();
 }
 $('menuDownload').addEventListener('click', openDownload);
-['dlTopo', 'dlSat', 'dlHybrid', 'dlBlm', 'dlParcels', 'dlMaxZ'].forEach(id => $(id).addEventListener('change', updateDlBox));
+['dlTopo', 'dlSat', 'dlContours', 'dlRoads', 'dlBlm', 'dlParcels', 'dlMaxZ'].forEach(id => $(id).addEventListener('change', updateDlBox));
 $('dlCancel').addEventListener('click', () => { if (dlAbort) { dlAbort.abort(); } else closeSheets(); });
 $('dlStart').addEventListener('click', async () => {
   if (!online && !navigator.onLine) { toast('You need a connection to download'); return; }

@@ -82,6 +82,9 @@
   <h2>Overlays</h2>
   <label class="row-toggle"><span><b>Public land (BLM SMA)</b><small>BLM, Forest Service, state land shading. Detail to zoom 14.</small></span><input type="checkbox" id="ovBlm"></label>
   <label class="row-toggle"><span><b>Colorado parcels &amp; owners</b><small>Free state data. Only counties that publish publicly. Zoom in to 13+.</small></span><input type="checkbox" id="ovParcels"></label>
+  <label class="row-toggle"><span><b>Roads</b><small>Highways, county and 4WD roads. Always on in Hybrid.</small></span><input type="checkbox" id="ovRoads"></label>
+  <label class="row-toggle"><span><b>Forest Service roads &amp; trails</b><small>Motor Vehicle Use Map: what's legal to drive. Zoom 10+.</small></span><input type="checkbox" id="ovMvum"></label>
+  <label class="row-toggle"><span><b>State lines</b><small>Works offline everywhere</small></span><input type="checkbox" id="ovStates"></label>
   <label class="row-toggle"><span><b>Waypoints</b></span><input type="checkbox" id="ovWpts" checked></label>
   <div class="slider-row"><span>Overlay strength</span><input type="range" id="ovOpacity" min="15" max="90" value="45"></div>
   <button class="btn wide" id="openDownloadBtn">Download maps for offline…</button>
@@ -139,16 +142,18 @@
   <input id="dlName" class="input" placeholder="Area name, e.g. GMU 12 north" autocomplete="off">
   <div class="checks">
     <label><input type="checkbox" id="dlTopo" checked> Topo</label>
-    <label><input type="checkbox" id="dlSat" checked> Satellite</label>
-    <label><input type="checkbox" id="dlHybrid"> Hybrid</label>
+    <label><input type="checkbox" id="dlSat" checked> Satellite HD</label>
+    <label><input type="checkbox" id="dlContours" checked> Contours</label>
+    <label><input type="checkbox" id="dlRoads" checked> Roads</label>
     <label><input type="checkbox" id="dlBlm" checked> Public land</label>
     <label><input type="checkbox" id="dlParcels" checked> CO parcels</label>
   </div>
-  <div class="slider-row"><span>Detail</span>
+  <div class="slider-row"><span>Satellite detail</span>
     <select id="dlMaxZ" class="input inline">
-      <option value="14">Low (zoom 14)</option>
-      <option value="15" selected>Medium (zoom 15)</option>
-      <option value="16">High (zoom 16)</option>
+      <option value="15">Low (zoom 15)</option>
+      <option value="16">Medium (zoom 16)</option>
+      <option value="17" selected>High (zoom 17)</option>
+      <option value="18">Max satellite (zoom 18)</option>
     </select>
   </div>
   <p id="dlEstimate" class="estimate">—</p>
@@ -186,7 +191,7 @@
     <select id="setUnits" class="input"><option value="imperial">Miles / feet</option><option value="metric">km / m</option></select></label>
   <label class="row-toggle"><span><b>Keep screen on</b><small>While the app is open</small></span><input type="checkbox" id="setWake" checked></label>
   <button class="btn wide" id="compassPermBtn">Enable compass</button>
-  <p class="muted small">Elk Map V1 · maps: USGS National Map, BLM SMA, Colorado OIT public parcels. Map data © their publishers; parcel data is from county assessors and can be out of date. Not a substitute for a GPS unit and paper map.</p>
+  <p class="muted small">Elk Map V1 · maps: USGS National Map and NAIP imagery, USFS MVUM, BLM SMA, Colorado OIT public parcels, US Census state lines. Map data © their publishers; parcel data is from county assessors and can be out of date. Not a substitute for a GPS unit and paper map.</p>
 </section>
 
 <!-- Navigation overlay -->
