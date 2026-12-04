@@ -1,0 +1,44 @@
+# Elk Map (V1)
+
+A personal, offline-first hunting map that runs as a web app (PWA) on any phone.
+No build step: plain HTML, CSS and JavaScript, with MapLibre GL and fflate kept in `vendor/`.
+
+## V1 features
+
+- **Base maps:** USGS topo, USGS satellite (NAIP), USGS hybrid (imagery + topo lines).
+- **Public land overlay:** BLM Surface Management Agency layer (BLM, USFS, state, etc.). It has detail to zoom 14.
+- **Colorado parcels and owners:** free Colorado OIT public parcel composite. It only covers counties that share their parcels publicly. Tap a parcel to see owner, mailing address, acres and parcel ID.
+- **Offline downloads:** download the box on screen (topo, satellite, hybrid, public land, CO parcels) to the phone. Saved areas can be viewed and deleted.
+- **Waypoints:** one-tap Mark at your GPS position (long-press the map to mark any spot), with types, notes, search and distance sorting.
+- **Navigate to a waypoint:** big arrow, distance, bearing, climb and time estimate, plus one-tap Truck and Camp buttons.
+- **Share:** share one waypoint (text and GPX file) or share all as GPX.
+- **Import from onX:** GPX, KML, KMZ or GeoJSON. Points are imported; lines and areas are skipped. Duplicates are ignored.
+- **Map orientation:** North up, Heading up (compass) and Course up (GPS direction of travel). Panning frees the map; the target button re-centers it.
+- **Position readout:** lat/long, altitude and GPS accuracy. Tap to cycle DD, DDM, DMS and UTM; each tap also copies the coordinates.
+- **SOS:** an always-visible red button opens the emergency screen. You must slide all the way and then hold 3 seconds. It texts your emergency contacts with coordinates through Messages, and there is a Call 911 button. A `providers` hook in `js/panic.js` is where Garmin and satellite messaging go later.
+
+## Data sources
+
+| Layer | Source | Cost |
+|---|---|---|
+| Topo / Satellite / Hybrid | USGS The National Map (`basemap.nationalmap.gov`) | Free, public domain |
+| Public land | BLM SMA cached map service (`gis.blm.gov`) | Free |
+| CO parcels | Colorado OIT `Colorado_Public_Parcels` (`gis.colorado.gov`) | Free (public counties only) |
+
+## Run locally
+
+```
+python3 -m http.server 8080
+```
+
+GPS and the compass need HTTPS (or `localhost`) to work on a phone.
+
+## Files
+
+- `js/main.js` connects the screens and the map.
+- `js/tiles.js` holds the layer URLs, the offline tile cache and area downloads.
+- `js/parcels.js` queries Colorado parcels.
+- `js/importers.js` handles GPX/KML/KMZ import and GPX export.
+- `js/sensors.js` handles GPS and the compass.
+- `js/panic.js` handles SOS.
+- `sw.js` caches the app shell. Bump `VERSION` when shipping changes.

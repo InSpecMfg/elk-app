@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#141713">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Elk Map">
+<title>Elk Map</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="map" aria-label="Map"></div>
+
+<!-- Top bar -->
+<div id="top">
+  <button id="sosBtn" class="sos-btn" aria-label="Emergency SOS">SOS</button>
+  <div id="statusPill" class="pill"><span id="gpsDot" class="dot"></span><span id="statusText">Starting GPS…</span></div>
+  <button id="menuBtn" class="round dark" aria-label="Menu">
+    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+</div>
+
+<!-- Position readout -->
+<button id="coordBar" class="coord-bar" aria-label="Current position, tap to change coordinate format">
+  <span id="coordText">—</span>
+  <span class="coord-sub"><span id="altText">Alt —</span> · <span id="accText">±—</span> · <span id="headText">—</span></span>
+</button>
+
+<!-- Right-side map controls (thumb zone) -->
+<div id="rightCol">
+  <button id="modeBtn" class="round dark mode-btn" aria-label="Map orientation mode">
+    <svg id="modeIcon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l5 16-5-3-5 3z"/></svg>
+    <span id="modeLabel">North</span>
+  </button>
+  <button id="centerBtn" class="round dark" aria-label="Center on me">
+    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg>
+  </button>
+</div>
+
+<!-- Bottom panel -->
+<div id="bottom">
+  <div id="navCard" class="nav-card hidden">
+    <div class="nav-card-main">
+      <span id="navCardName" class="muted">—</span>
+      <span id="navCardDist" class="big-num">—</span>
+    </div>
+    <button id="navCardOpen" class="btn light">Arrow</button>
+    <button id="navCardStop" class="btn" aria-label="Stop navigating">✕</button>
+  </div>
+  <div class="bottom-row">
+    <button id="layersBtn" class="tool">
+      <span class="tool-circle"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg></span>Layers
+    </button>
+    <button id="markBtn" class="tool mark">
+      <span class="tool-circle big"><svg viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="#1B1F1A" stroke-width="2.2" stroke-linejoin="round"><path d="M12 22s7-7.2 7-12.5A7 7 0 0 0 5 9.5C5 14.8 12 22 12 22z"/><path d="M12 6.5v6M9 9.5h6"/></svg></span>Mark
+    </button>
+    <button id="pointsBtn" class="tool">
+      <span class="tool-circle"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 11l18-8-8 18-2-8z"/></svg></span>Go to
+    </button>
+  </div>
+</div>
+
+<!-- Sheet backdrop -->
+<div id="backdrop" class="hidden"></div>
+
+<!-- Layers sheet -->
+<section id="sheetLayers" class="sheet hidden" aria-label="Map layers">
+  <div class="handle"></div>
+  <h2>Base map</h2>
+  <div class="seg" id="baseSeg">
+    <button data-base="topo">Topo</button>
+    <button data-base="hybrid">Hybrid</button>
+    <button data-base="sat">Satellite</button>
+  </div>
+  <h2>Overlays</h2>
+  <label class="row-toggle"><span><b>Public land (BLM SMA)</b><small>BLM, Forest Service, state land shading. Detail to zoom 14.</small></span><input type="checkbox" id="ovBlm"></label>
+  <label class="row-toggle"><span><b>Colorado parcels &amp; owners</b><small>Free state data. Only counties that publish publicly. Zoom in to 13+.</small></span><input type="checkbox" id="ovParcels"></label>
+  <label class="row-toggle"><span><b>Waypoints</b></span><input type="checkbox" id="ovWpts" checked></label>
+  <div class="slider-row"><span>Overlay strength</span><input type="range" id="ovOpacity" min="15" max="90" value="45"></div>
+  <button class="btn wide" id="openDownloadBtn">Download maps for offline…</button>
+</section>
+
+<!-- Mark sheet -->
+<section id="sheetMark" class="sheet hidden" aria-label="Waypoint saved">
+  <div class="handle"></div>
+  <div class="saved-pill">✓ Saved · <span id="markName">Waypoint</span></div>
+  <p class="muted small" id="markMeta">—</p>
+  <div class="type-grid" id="typeGrid"></div>
+  <input id="markNameInput" class="input" placeholder="Name (optional)" autocomplete="off">
+  <div class="row2">
+    <button class="btn danger-text" id="markUndo">Undo</button>
+    <button class="btn light" id="markDone">Done</button>
+  </div>
+</section>
+
+<!-- Waypoints list sheet -->
+<section id="sheetPoints" class="sheet tall hidden" aria-label="Waypoints">
+  <div class="handle"></div>
+  <div class="sheet-head">
+    <h2>Waypoints <span id="wptCount" class="muted"></span></h2>
+    <button class="btn small" id="shareAllBtn">Share all</button>
+  </div>
+  <input id="wptSearch" class="input" placeholder="Search" autocomplete="off">
+  <div class="chips" id="wptFilter"></div>
+  <ul id="wptList" class="wpt-list"></ul>
+  <div class="row2">
+    <button class="btn" id="importBtn2">Import (onX, GPX, KML)</button>
+  </div>
+</section>
+
+<!-- Waypoint detail sheet -->
+<section id="sheetWpt" class="sheet hidden" aria-label="Waypoint">
+  <div class="handle"></div>
+  <input id="wptName" class="input title-input" autocomplete="off">
+  <p class="muted small" id="wptMeta">—</p>
+  <p class="big-num" id="wptDist">—</p>
+  <div class="type-grid small-grid" id="wptTypeGrid"></div>
+  <textarea id="wptNotes" class="input" rows="2" placeholder="Notes"></textarea>
+  <button class="btn primary wide" id="wptGo">Go to this waypoint</button>
+  <div class="row3">
+    <button class="btn" id="wptShare">Share</button>
+    <button class="btn" id="wptShow">Show on map</button>
+    <button class="btn danger-text" id="wptDelete">Delete</button>
+  </div>
+</section>
+
+<!-- Download sheet -->
+<section id="sheetDownload" class="sheet hidden" aria-label="Offline maps">
+  <div class="handle"></div>
+  <h2>Download this map view</h2>
+  <p class="muted small">Move the map so the orange box covers your hunt area. Scroll down for saved areas.</p>
+  <input id="dlName" class="input" placeholder="Area name, e.g. GMU 12 north" autocomplete="off">
+  <div class="checks">
+    <label><input type="checkbox" id="dlTopo" checked> Topo</label>
+    <label><input type="checkbox" id="dlSat" checked> Satellite</label>
+    <label><input type="checkbox" id="dlHybrid"> Hybrid</label>
+    <label><input type="checkbox" id="dlBlm" checked> Public land</label>
+    <label><input type="checkbox" id="dlParcels" checked> CO parcels</label>
+  </div>
+  <div class="slider-row"><span>Detail</span>
+    <select id="dlMaxZ" class="input inline">
+      <option value="14">Low (zoom 14)</option>
+      <option value="15" selected>Medium (zoom 15)</option>
+      <option value="16">High (zoom 16)</option>
+    </select>
+  </div>
+  <p id="dlEstimate" class="estimate">—</p>
+  <div id="dlProgressWrap" class="hidden"><div class="progress"><div id="dlBar"></div></div><p class="muted small" id="dlProgressText"></p></div>
+  <div class="row2">
+    <button class="btn" id="dlCancel">Close</button>
+    <button class="btn primary" id="dlStart">Download</button>
+  </div>
+  <h2>Saved areas</h2>
+  <p class="muted small" id="storageText"></p>
+  <ul id="areaList" class="wpt-list"></ul>
+</section>
+
+<!-- Menu sheet -->
+<section id="sheetMenu" class="sheet tall hidden" aria-label="Menu">
+  <div class="handle"></div>
+  <button class="btn wide" id="menuDownload">Offline maps</button>
+  <button class="btn wide" id="menuImport">Import waypoints (onX, GPX, KML, KMZ)</button>
+  <input type="file" id="importFile" accept=".gpx,.kml,.kmz,.geojson,.json,application/gpx+xml,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz" multiple hidden>
+  <details class="help">
+    <summary>How to export from onX</summary>
+    <ol>
+      <li>On a computer, open webmap.onxmaps.com and sign in.</li>
+      <li>Open My Content (Markups), select the waypoints or folder you want.</li>
+      <li>Choose Export and pick GPX or KML.</li>
+      <li>Get the file onto your phone (email it, AirDrop, or Files), then tap Import above.</li>
+    </ol>
+    <p class="muted small">onX moves its menus around; if the names differ, look for Export on your markup list.</p>
+  </details>
+  <h2>Settings</h2>
+  <label class="field"><span>Emergency contact numbers (comma separated)</span><input id="setContacts" class="input" inputmode="tel" placeholder="8105551234, 8105555678"></label>
+  <label class="field"><span>Your name for SOS messages</span><input id="setName" class="input" placeholder="Mike"></label>
+  <label class="field"><span>Magnetic declination (° east is +). Western Colorado is about +8.</span><input id="setDecl" class="input" inputmode="decimal" value="8"></label>
+  <label class="field"><span>Units</span>
+    <select id="setUnits" class="input"><option value="imperial">Miles / feet</option><option value="metric">km / m</option></select></label>
+  <label class="row-toggle"><span><b>Keep screen on</b><small>While the app is open</small></span><input type="checkbox" id="setWake" checked></label>
+  <button class="btn wide" id="compassPermBtn">Enable compass</button>
+  <p class="muted small">Elk Map V1 · maps: USGS National Map, BLM SMA, Colorado OIT public parcels. Map data © their publishers; parcel data is from county assessors and can be out of date. Not a substitute for a GPS unit and paper map.</p>
+</section>
+
+<!-- Navigation overlay -->
+<section id="navView" class="overlay hidden" aria-label="Navigate to waypoint">
+  <div class="nav-top">
+    <span class="muted">Heading to</span>
+    <h1 id="navName">—</h1>
+  </div>
+  <div class="nav-arrow-wrap">
+    <svg id="navDial" viewBox="0 0 300 300" class="nav-dial" aria-hidden="true">
+      <circle cx="150" cy="150" r="138" fill="none" stroke="#2E342C" stroke-width="2"/>
+      <path d="M150 14v22" stroke="#F2F1EA" stroke-width="4" stroke-linecap="round"/>
+      <g id="navArrow" transform="translate(150 150)">
+        <path d="M0 -112 L46 20 L0 -6 L-46 20 Z" fill="#FF6B1A" stroke="#FFB27F" stroke-width="2" stroke-linejoin="round"/>
+      </g>
+    </svg>
+    <p id="navNoCompass" class="muted small hidden">No compass reading. Arrow shows bearing from north (map up). Tap Enable compass in the menu.</p>
+  </div>
+  <div class="nav-dist"><span id="navDist">—</span></div>
+  <div class="nav-turn" id="navTurn">—</div>
+  <div class="stat-grid">
+    <div><span>Bearing</span><b id="navBearing">—</b></div>
+    <div><span>Climb</span><b id="navClimb">—</b></div>
+    <div><span>Est. time</span><b id="navEta">—</b></div>
+  </div>
+  <div class="row3">
+    <button class="btn" id="navTruck">Truck</button>
+    <button class="btn" id="navCamp">Camp</button>
+    <button class="btn" id="navMap">Map</button>
+  </div>
+  <button class="btn light big-btn" id="navStop">Stop navigation</button>
+</section>
+
+<!-- Panic overlay -->
+<section id="panicView" class="overlay panic hidden" aria-label="Emergency">
+  <div class="panic-head">
+    <h1>Emergency</h1>
+    <button class="btn" id="panicClose">Close</button>
+  </div>
+  <div class="panic-pos">
+    <span class="muted">Read this to rescuers</span>
+    <b id="panicCoords">—</b>
+    <span id="panicCoords2" class="muted">—</span>
+    <span id="panicAlt">—</span>
+  </div>
+  <p class="muted small" id="panicHint">Slide all the way right, then keep holding for 3 seconds. Let go to cancel.</p>
+  <div id="slideTrack" class="slide-track">
+    <div id="slideFill" class="slide-fill"></div>
+    <span id="slideLabel" class="slide-label">Slide to send SOS →</span>
+    <div id="slideKnob" class="slide-knob" role="slider" aria-label="Slide to send SOS" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">SOS</div>
+  </div>
+  <div id="panicSent" class="hidden">
+    <p class="panic-sent-text">SOS message ready. Press send in Messages.</p>
+    <p class="muted small">No signal? On iPhone 14 or newer, calling 911 offers Emergency SOS via satellite.</p>
+  </div>
+  <a class="btn big-btn call911" href="tel:911" id="call911">Call 911</a>
+  <p class="muted small">V1 sends a text to your emergency contacts through your phone's Messages app (needs cell or satellite texting). Garmin inReach and satellite messaging come later.</p>
+</section>
+
+<div id="toast" class="toast hidden" role="status"></div>
+
+<script src="vendor/maplibre-gl.js"></script>
+<script src="vendor/fflate.js"></script>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,737 @@
+import { db, uid } from './db.js';
+import * as G from './geo.js';
+import { LAYERS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist } from './tiles.js';
+import { fetchParcels, saveAreaParcels, loadAllStoredParcels, intersectsCO } from './parcels.js';
+import { TYPES, typeById, parseFile, dedupe, toGPX } from './importers.js';
+import { sensors, startGPS, startCompass, compassNeedsPermission, trueHeading } from './sensors.js';
+import { buildMessage, providers, logPanic, setupSlider, panicCoords } from './panic.js';
+
+const $ = id => document.getElementById(id);
+const maplibregl = window.maplibregl;
+
+// ---------------- settings ----------------
+const DEFAULTS = {
+  contacts: '', name: '', decl: 8, units: 'imperial', wake: true, coordFmt: 'dd',
+  base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45,
+  view: { center: [-107.4, 39.9], zoom: 9 }, nav: null,
+};
+const S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}'));
+const save = () => localStorage.setItem('settings', JSON.stringify(S));
+
+// ---------------- state ----------------
+let waypoints = [];
+let mode = 'north';          // north | heading | course
+let follow = true;
+let online = navigator.onLine;
+let storedParcels = new Map();
+let viewParcels = new Map();
+let lastMarkId = null;
+let wptOpenId = null;
+let dlAbort = null;
+let dlBBox = null;
+
+function toast(msg, ms = 2600) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), ms);
+}
+
+// ---------------- map ----------------
+registerProtocol(maplibregl, ok => { if (ok !== online) { online = ok; updateStatus(); } });
+
+const rasterSource = id => ({
+  type: 'raster', tiles: [tileTemplate(id)], tileSize: 256, maxzoom: LAYERS[id].maxzoom,
+  attribution: LAYERS[id].attribution,
+});
+const emptyFC = () => ({ type: 'FeatureCollection', features: [] });
+
+const map = new maplibregl.Map({
+  container: 'map',
+  style: {
+    version: 8,
+    sources: {
+      topo: rasterSource('topo'), sat: rasterSource('sat'), hybrid: rasterSource('hybrid'), blm: rasterSource('blm'),
+      parcels: { type: 'geojson', data: emptyFC() },
+      acc: { type: 'geojson', data: emptyFC() },
+      navline: { type: 'geojson', data: emptyFC() },
+      dlbox: { type: 'geojson', data: emptyFC() },
+      wpts: { type: 'geojson', data: emptyFC() },
+    },
+    layers: [
+      { id: 'bg', type: 'background', paint: { 'background-color': '#2B3229' } },
+      { id: 'topo', type: 'raster', source: 'topo', layout: { visibility: 'none' } },
+      { id: 'sat', type: 'raster', source: 'sat', layout: { visibility: 'none' } },
+      { id: 'hybrid', type: 'raster', source: 'hybrid', layout: { visibility: 'none' } },
+      { id: 'blm', type: 'raster', source: 'blm', paint: { 'raster-opacity': 0.45 } },
+      { id: 'parcel-fill', type: 'fill', source: 'parcels', minzoom: 11, paint: { 'fill-color': '#FFFFFF', 'fill-opacity': 0.04 } },
+      { id: 'parcel-line', type: 'line', source: 'parcels', minzoom: 11, paint: { 'line-color': '#FFE066', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.6, 16, 2], 'line-opacity': 0.85 } },
+      { id: 'dlbox', type: 'line', source: 'dlbox', paint: { 'line-color': '#FF6B1A', 'line-width': 3, 'line-dasharray': [2, 1] } },
+      { id: 'acc', type: 'fill', source: 'acc', paint: { 'fill-color': '#2B8CFF', 'fill-opacity': 0.12 } },
+      { id: 'navline', type: 'line', source: 'navline', paint: { 'line-color': '#FF6B1A', 'line-width': 3, 'line-dasharray': [1.5, 1.5] } },
+      { id: 'wpts', type: 'circle', source: 'wpts', paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 4, 14, 8, 17, 11],
+        'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } },
+    ],
+  },
+  center: S.view.center, zoom: S.view.zoom, maxZoom: 18, minZoom: 4,
+  attributionControl: { compact: true },
+  dragRotate: false, pitchWithRotate: false, touchPitch: false,
+});
+map.touchZoomRotate.disableRotation();
+map.addControl(new maplibregl.ScaleControl({ unit: S.units === 'metric' ? 'metric' : 'imperial' }), 'bottom-left');
+
+// User location marker
+const meEl = document.createElement('div');
+meEl.className = 'me-marker';
+meEl.innerHTML = `<svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="20" fill="#FF6B1A" fill-opacity=".2"/><path id="meArrow" d="M22 6 L32 32 L22 26 L12 32 Z" fill="#FF6B1A" stroke="#fff" stroke-width="2.5" stroke-linejoin="round"/></svg>`;
+const meMarker = new maplibregl.Marker({ element: meEl, rotationAlignment: 'map', pitchAlignment: 'map' });
+let meAdded = false;
+
+function applyLayers() {
+  for (const id of ['topo', 'sat', 'hybrid']) map.setLayoutProperty(id, 'visibility', S.base === id ? 'visible' : 'none');
+  map.setLayoutProperty('blm', 'visibility', S.ovBlm ? 'visible' : 'none');
+  map.setPaintProperty('blm', 'raster-opacity', S.ovOpacity / 100);
+  for (const id of ['parcel-fill', 'parcel-line']) map.setLayoutProperty(id, 'visibility', S.ovParcels ? 'visible' : 'none');
+  map.setLayoutProperty('wpts', 'visibility', S.ovWpts ? 'visible' : 'none');
+  document.querySelectorAll('#baseSeg button').forEach(b => b.classList.toggle('on', b.dataset.base === S.base));
+  $('ovBlm').checked = S.ovBlm; $('ovParcels').checked = S.ovParcels; $('ovWpts').checked = S.ovWpts; $('ovOpacity').value = S.ovOpacity;
+  updateLabels();
+}
+
+// ---------------- waypoints on map ----------------
+function wptFC() {
+  return { type: 'FeatureCollection', features: waypoints.map(p => ({
+    type: 'Feature', geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
+    properties: { id: p.id, color: typeById(p.type).color },
+  })) };
+}
+let labelMarkers = [];
+function updateLabels() {
+  for (const m of labelMarkers) m.remove();
+  labelMarkers = [];
+  if (!S.ovWpts || map.getZoom() < 12.5) return;
+  const b = map.getBounds();
+  let n = 0;
+  for (const p of waypoints) {
+    if (n >= 40) break;
+    if (!b.contains([p.lon, p.lat])) continue;
+    const el = document.createElement('div');
+    el.textContent = p.name;
+    el.style.cssText = 'color:#fff;font:600 12px system-ui;text-shadow:0 0 3px #000,0 0 3px #000;transform:translate(14px,-2px);white-space:nowrap;pointer-events:none';
+    labelMarkers.push(new maplibregl.Marker({ element: el, anchor: 'left' }).setLngLat([p.lon, p.lat]).addTo(map));
+    n++;
+  }
+}
+function refreshWaypoints() {
+  const src = map.getSource('wpts');
+  if (src) src.setData(wptFC());
+  updateLabels();
+  if (!$('sheetPoints').classList.contains('hidden')) renderList();
+}
+async function loadWaypoints() {
+  waypoints = await db.all('waypoints');
+  waypoints.sort((a, b) => b.created - a.created);
+  refreshWaypoints();
+}
+async function putWaypoint(p) {
+  const i = waypoints.findIndex(w => w.id === p.id);
+  if (i >= 0) waypoints[i] = p; else waypoints.unshift(p);
+  await db.put('waypoints', p);
+  refreshWaypoints();
+}
+async function removeWaypoint(id) {
+  waypoints = waypoints.filter(w => w.id !== id);
+  await db.del('waypoints', id);
+  if (S.nav === id) stopNav();
+  refreshWaypoints();
+}
+
+// ---------------- parcels ----------------
+function refreshParcels() {
+  const feats = new Map(storedParcels);
+  for (const [k, v] of viewParcels) feats.set(k, v);
+  const src = map.getSource('parcels');
+  if (src) src.setData({ type: 'FeatureCollection', features: [...feats.values()] });
+}
+let parcelFetchAbort = null;
+async function loadViewParcels() {
+  if (!S.ovParcels || !online || map.getZoom() < 13) return;
+  const b = map.getBounds();
+  const bbox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+  if (!intersectsCO(bbox)) return;
+  if (parcelFetchAbort) parcelFetchAbort.abort();
+  parcelFetchAbort = new AbortController();
+  try {
+    const feats = await fetchParcels(bbox, { max: 3000, signal: parcelFetchAbort.signal });
+    if (viewParcels.size > 12000) viewParcels.clear();
+    for (const f of feats) viewParcels.set(f.id, f);
+    refreshParcels();
+  } catch (e) {
+    if (e.name !== 'AbortError') toast('Parcel data unavailable right now');
+  }
+}
+
+function parcelPopup(f, lngLat) {
+  const p = f.properties;
+  const el = document.createElement('div');
+  el.style.cssText = 'color:#141713;font:14px system-ui;max-width:240px';
+  const line = (label, v) => v ? `<div><span style="color:#555">${label}</span> ${String(v).replace(/[<>&]/g, '')}</div>` : '';
+  el.innerHTML = `<b style="font-size:16px">${(p.owner || 'Owner not listed').replace(/[<>&]/g, '')}</b>
+    ${line('', p.owner2)}${line('Mail:', p.addr)}${line('Acres:', p.acres ? Number(p.acres).toFixed(1) : '')}
+    ${line('County:', p.county)}${line('Parcel:', p.pid)}${line('Use:', p.use)}
+    <div style="color:#777;font-size:12px;margin-top:4px">County assessor data via Colorado OIT. May be out of date.</div>`;
+  new maplibregl.Popup({ closeButton: true, maxWidth: '260px' }).setLngLat(lngLat).setDOMContent(el).addTo(map);
+}
+
+// ---------------- position / heading ----------------
+function heading() {
+  if (mode === 'course' && sensors.fix && sensors.fix.course != null && !isNaN(sensors.fix.course) && (sensors.fix.speed || 0) > 0.7) return sensors.fix.course;
+  return trueHeading(S.decl);
+}
+
+function updateStatus() {
+  const f = sensors.fix;
+  const dot = $('gpsDot');
+  let gps;
+  if (!f) { dot.className = 'dot warn'; gps = sensors.gpsError ? 'GPS off — allow location' : 'Finding GPS…'; }
+  else {
+    const age = (Date.now() - f.time) / 1000;
+    dot.className = 'dot ' + (age > 30 ? 'bad' : f.acc > 30 ? 'warn' : 'ok');
+    gps = `GPS ±${Math.round(f.acc)} m`;
+  }
+  $('statusText').textContent = `${gps} · ${online ? 'Online' : 'Offline'}`;
+}
+
+function updateCoordBar() {
+  const f = sensors.fix;
+  $('coordText').textContent = f ? G.fmtCoord(f.lat, f.lon, S.coordFmt) : 'Waiting for GPS…';
+  $('altText').textContent = f ? `Alt ${G.fmtElev(f.alt, S.units)}` : 'Alt —';
+  $('accText').textContent = f ? `±${Math.round(f.acc)} m` : '±—';
+  const h = trueHeading(S.decl);
+  $('headText').textContent = h == null ? 'No compass' : `${Math.round(h)}° ${G.cardinal(h)}`;
+}
+
+let lastBearingSet = 0;
+function followCamera(animate = true) {
+  const f = sensors.fix;
+  if (!f || !follow) return;
+  let bearing = 0;
+  if (mode !== 'north') { const h = heading(); bearing = h == null ? map.getBearing() : h; }
+  map.easeTo({ center: [f.lon, f.lat], bearing, duration: animate ? 350 : 0 });
+}
+
+sensors.on(kind => {
+  if (kind === 'fix') {
+    const f = sensors.fix;
+    meMarker.setLngLat([f.lon, f.lat]);
+    if (!meAdded) { meMarker.addTo(map); meAdded = true; }
+    map.getSource('acc') && map.getSource('acc').setData({ type: 'Feature', geometry: G.circlePolygon(f.lat, f.lon, Math.max(3, f.acc)), properties: {} });
+    followCamera();
+    updateNav();
+  }
+  if (kind === 'heading' || kind === 'fix') {
+    const h = heading();
+    if (h != null) meMarker.setRotation(h);
+    if (kind === 'heading') {
+      const now = performance.now();
+      if (follow && mode !== 'north' && now - lastBearingSet > 120 && h != null && Math.abs(G.norm180(map.getBearing() - h)) > 2) {
+        lastBearingSet = now;
+        map.easeTo({ bearing: h, duration: 120 });
+      }
+      updateNavArrow();
+    }
+  }
+  updateStatus(); updateCoordBar();
+  if (!$('panicView').classList.contains('hidden')) renderPanic();
+});
+
+// ---------------- mode button ----------------
+const MODE_LABEL = { north: 'North', heading: 'Heading', course: 'Course' };
+function setMode(m) {
+  mode = m;
+  $('modeLabel').textContent = MODE_LABEL[m];
+  $('modeBtn').classList.toggle('active', m !== 'north');
+  follow = true;
+  if (m === 'north') map.easeTo({ bearing: 0, duration: 300 });
+  followCamera();
+}
+$('modeBtn').addEventListener('click', async () => {
+  const next = mode === 'north' ? 'heading' : mode === 'heading' ? 'course' : 'north';
+  if (next === 'heading') {
+    const ok = await startCompass();
+    if (!ok) toast('Compass permission denied');
+    else if (sensors.magHeading == null) setTimeout(() => { if (sensors.magHeading == null) toast('No compass reading on this device'); }, 2500);
+  }
+  if (next === 'course') toast('Course up: map turns to your direction of travel while walking');
+  setMode(next);
+});
+$('centerBtn').addEventListener('click', () => {
+  follow = true;
+  if (!sensors.fix) { toast('Waiting for GPS…'); return; }
+  map.easeTo({ zoom: Math.max(map.getZoom(), 14), duration: 0 });
+  followCamera();
+});
+map.on('dragstart', () => { follow = false; });
+map.on('moveend', () => {
+  const c = map.getCenter();
+  S.view = { center: [c.lng, c.lat], zoom: map.getZoom() }; save();
+  updateLabels();
+  loadViewParcels();
+  if (!$('sheetDownload').classList.contains('hidden')) updateDlBox();
+});
+
+$('coordBar').addEventListener('click', () => {
+  const i = G.COORD_FORMATS.indexOf(S.coordFmt);
+  S.coordFmt = G.COORD_FORMATS[(i + 1) % G.COORD_FORMATS.length]; save();
+  updateCoordBar();
+  const f = sensors.fix;
+  if (f && navigator.clipboard) navigator.clipboard.writeText(G.fmtCoord(f.lat, f.lon, S.coordFmt)).then(() => toast('Coordinates copied'), () => {});
+});
+
+// ---------------- sheets ----------------
+const SHEETS = ['sheetLayers', 'sheetMark', 'sheetPoints', 'sheetWpt', 'sheetDownload', 'sheetMenu'];
+function openSheet(id, { backdrop = true } = {}) {
+  for (const s of SHEETS) $(s).classList.toggle('hidden', s !== id);
+  $('backdrop').classList.toggle('hidden', !backdrop);
+}
+function closeSheets() {
+  for (const s of SHEETS) $(s).classList.add('hidden');
+  $('backdrop').classList.add('hidden');
+  if (dlBBox) { dlBBox = null; map.getSource('dlbox').setData(emptyFC()); }
+}
+$('backdrop').addEventListener('click', closeSheets);
+// swipe down on handle closes
+for (const s of SHEETS) {
+  let y0 = null;
+  const el = $(s);
+  el.addEventListener('touchstart', e => { if (el.scrollTop <= 0) y0 = e.touches[0].clientY; }, { passive: true });
+  el.addEventListener('touchend', e => { if (y0 != null && e.changedTouches[0].clientY - y0 > 90) closeSheets(); y0 = null; }, { passive: true });
+}
+
+// Layers
+$('layersBtn').addEventListener('click', () => openSheet('sheetLayers'));
+document.querySelectorAll('#baseSeg button').forEach(b => b.addEventListener('click', () => { S.base = b.dataset.base; save(); applyLayers(); }));
+$('ovBlm').addEventListener('change', e => { S.ovBlm = e.target.checked; save(); applyLayers(); });
+$('ovParcels').addEventListener('change', e => {
+  S.ovParcels = e.target.checked; save(); applyLayers();
+  if (S.ovParcels) { if (map.getZoom() < 13) toast('Zoom in closer to see parcels'); loadViewParcels(); }
+});
+$('ovWpts').addEventListener('change', e => { S.ovWpts = e.target.checked; save(); applyLayers(); });
+$('ovOpacity').addEventListener('input', e => { S.ovOpacity = +e.target.value; save(); applyLayers(); });
+$('openDownloadBtn').addEventListener('click', openDownload);
+
+// ---------------- type grids ----------------
+function buildTypeGrid(container, selected, onPick) {
+  container.innerHTML = '';
+  for (const t of TYPES) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.innerHTML = `<span class="tdot" style="background:${t.color}"></span>${t.name}`;
+    b.classList.toggle('on', t.id === selected);
+    b.addEventListener('click', () => {
+      container.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+      b.classList.add('on'); onPick(t.id);
+    });
+    container.appendChild(b);
+  }
+}
+
+// ---------------- mark ----------------
+async function markAt(lat, lon, ele, note) {
+  const n = waypoints.length + 1;
+  const p = { id: uid(), name: `WP ${n}`, type: 'pin', lat, lon, ele: ele ?? null, notes: note || '', created: Date.now(), source: 'mark' };
+  await putWaypoint(p);
+  lastMarkId = p.id;
+  if (navigator.vibrate) navigator.vibrate(40);
+  $('markName').textContent = p.name;
+  $('markNameInput').value = '';
+  const time = new Date(p.created).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  $('markMeta').textContent = `${G.fmtElev(p.ele, S.units)} · ${G.fmtDD(lat, lon)} · ${time}${note ? ' · ' + note : ''}`;
+  buildTypeGrid($('typeGrid'), 'pin', async id => {
+    const w = waypoints.find(x => x.id === lastMarkId); if (!w) return;
+    w.type = id;
+    if (/^WP \d+$/.test(w.name)) { w.name = `${typeById(id).name} ${n}`; $('markName').textContent = w.name; }
+    await putWaypoint(w);
+  });
+  openSheet('sheetMark', { backdrop: false });
+}
+$('markBtn').addEventListener('click', () => {
+  const f = sensors.fix;
+  if (f && (Date.now() - f.time) < 60000) markAt(f.lat, f.lon, f.alt, f.acc > 50 ? `GPS ±${Math.round(f.acc)} m` : '');
+  else {
+    const c = map.getCenter();
+    markAt(c.lat, c.lng, null, 'map center, no GPS');
+  }
+});
+map.on('contextmenu', e => markAt(e.lngLat.lat, e.lngLat.lng, null, 'placed on map'));
+$('markNameInput').addEventListener('change', async e => {
+  const w = waypoints.find(x => x.id === lastMarkId);
+  if (w && e.target.value.trim()) { w.name = e.target.value.trim(); $('markName').textContent = w.name; await putWaypoint(w); }
+});
+$('markDone').addEventListener('click', async () => {
+  $('markNameInput').dispatchEvent(new Event('change'));
+  closeSheets();
+});
+$('markUndo').addEventListener('click', async () => { if (lastMarkId) await removeWaypoint(lastMarkId); lastMarkId = null; closeSheets(); toast('Waypoint deleted'); });
+
+// ---------------- list ----------------
+let listFilter = 'all';
+function refPoint() {
+  const f = sensors.fix;
+  if (f) return [f.lat, f.lon];
+  const c = map.getCenter(); return [c.lat, c.lng];
+}
+function renderList() {
+  const q = $('wptSearch').value.trim().toLowerCase();
+  const [rlat, rlon] = refPoint();
+  const present = new Set(waypoints.map(p => p.type));
+  const chips = $('wptFilter');
+  chips.innerHTML = '';
+  for (const t of [{ id: 'all', name: 'All' }, ...TYPES.filter(t => present.has(t.id))]) {
+    const b = document.createElement('button');
+    b.textContent = t.name; b.classList.toggle('on', listFilter === t.id);
+    b.addEventListener('click', () => { listFilter = t.id; renderList(); });
+    chips.appendChild(b);
+  }
+  const rows = waypoints
+    .filter(p => (listFilter === 'all' || p.type === listFilter) && (!q || p.name.toLowerCase().includes(q) || (p.notes || '').toLowerCase().includes(q)))
+    .map(p => ({ p, d: G.distanceM(rlat, rlon, p.lat, p.lon) }))
+    .sort((a, b) => a.d - b.d);
+  $('wptCount').textContent = `(${waypoints.length})`;
+  const ul = $('wptList');
+  ul.innerHTML = '';
+  if (!rows.length) { ul.innerHTML = `<li><span class="muted">${waypoints.length ? 'No matches' : 'No waypoints yet. Tap Mark, or import from onX.'}</span></li>`; return; }
+  for (const { p, d } of rows.slice(0, 300)) {
+    const li = document.createElement('li');
+    const brg = G.bearingDeg(rlat, rlon, p.lat, p.lon);
+    li.innerHTML = `<span class="tdot" style="background:${typeById(p.type).color}"></span><span class="grow"><b></b><small>${typeById(p.type).name}</small></span><span class="dist">${G.fmtDistance(d, S.units)} ${G.cardinal(brg)}</span>`;
+    li.querySelector('b').textContent = p.name;
+    li.addEventListener('click', () => openWpt(p.id));
+    ul.appendChild(li);
+  }
+  if (rows.length > 300) ul.insertAdjacentHTML('beforeend', `<li class="muted small">${rows.length - 300} more — search to narrow</li>`);
+}
+$('pointsBtn').addEventListener('click', () => { $('wptSearch').value = ''; renderList(); openSheet('sheetPoints'); });
+$('wptSearch').addEventListener('input', renderList);
+$('shareAllBtn').addEventListener('click', () => {
+  const list = listFilter === 'all' ? waypoints : waypoints.filter(p => p.type === listFilter);
+  shareGPX(list, listFilter === 'all' ? 'elk-waypoints' : `elk-${listFilter}`);
+});
+
+// ---------------- detail ----------------
+function openWpt(id) {
+  const p = waypoints.find(w => w.id === id); if (!p) return;
+  wptOpenId = id;
+  $('wptName').value = p.name;
+  $('wptNotes').value = p.notes || '';
+  const [rlat, rlon] = refPoint();
+  const d = G.distanceM(rlat, rlon, p.lat, p.lon);
+  $('wptDist').textContent = `${G.fmtDistance(d, S.units)} · ${Math.round(G.bearingDeg(rlat, rlon, p.lat, p.lon))}° ${G.cardinal(G.bearingDeg(rlat, rlon, p.lat, p.lon))}`;
+  $('wptMeta').textContent = `${G.fmtCoord(p.lat, p.lon, S.coordFmt)} · ${G.fmtElev(p.ele, S.units)} · ${new Date(p.created).toLocaleDateString()}`;
+  buildTypeGrid($('wptTypeGrid'), p.type, async t => { p.type = t; await putWaypoint(p); });
+  $('wptDelete').textContent = 'Delete';
+  openSheet('sheetWpt');
+}
+$('wptName').addEventListener('change', async e => { const p = waypoints.find(w => w.id === wptOpenId); if (p && e.target.value.trim()) { p.name = e.target.value.trim(); await putWaypoint(p); } });
+$('wptNotes').addEventListener('change', async e => { const p = waypoints.find(w => w.id === wptOpenId); if (p) { p.notes = e.target.value; await putWaypoint(p); } });
+$('wptGo').addEventListener('click', () => startNav(wptOpenId));
+$('wptShow').addEventListener('click', () => {
+  const p = waypoints.find(w => w.id === wptOpenId); if (!p) return;
+  follow = false; closeSheets();
+  map.flyTo({ center: [p.lon, p.lat], zoom: Math.max(map.getZoom(), 15) });
+});
+$('wptShare').addEventListener('click', () => { const p = waypoints.find(w => w.id === wptOpenId); if (p) shareWaypoint(p); });
+$('wptDelete').addEventListener('click', async e => {
+  if (e.target.textContent === 'Delete') { e.target.textContent = 'Tap to confirm'; return; }
+  await removeWaypoint(wptOpenId); closeSheets(); toast('Waypoint deleted');
+});
+map.on('click', 'wpts', e => { const f = e.features && e.features[0]; if (f) openWpt(f.properties.id); });
+map.on('click', e => {
+  if (!S.ovParcels) return;
+  const hitW = map.queryRenderedFeatures(e.point, { layers: ['wpts'] });
+  if (hitW.length) return;
+  const hit = map.queryRenderedFeatures(e.point, { layers: ['parcel-fill'] });
+  if (hit.length) parcelPopup(hit[0], e.lngLat);
+});
+
+// ---------------- sharing ----------------
+async function shareWaypoint(p) {
+  const text = `${p.name}\n${G.fmtDD(p.lat, p.lon)}\n${p.ele != null ? G.fmtElev(p.ele, S.units) + '\n' : ''}https://maps.google.com/?q=${p.lat.toFixed(6)},${p.lon.toFixed(6)}`;
+  const file = new File([toGPX([p])], `${p.name.replace(/[^\w\- ]+/g, '').trim() || 'waypoint'}.gpx`, { type: 'application/gpx+xml' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], text, title: p.name }); return; }
+    if (navigator.share) { await navigator.share({ title: p.name, text }); return; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  try { await navigator.clipboard.writeText(text); toast('Copied to clipboard'); } catch { toast(text, 6000); }
+}
+async function shareGPX(list, base) {
+  if (!list.length) { toast('No waypoints to share'); return; }
+  const file = new File([toGPX(list)], `${base}.gpx`, { type: 'application/gpx+xml' });
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: `${list.length} waypoints` }); return; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = file.name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+}
+
+// ---------------- import ----------------
+$('menuImport').addEventListener('click', () => $('importFile').click());
+$('importBtn2').addEventListener('click', () => $('importFile').click());
+$('importFile').addEventListener('change', async e => {
+  let added = [], skipped = 0, errors = [];
+  for (const file of e.target.files) {
+    try { const r = await parseFile(file); added.push(...r.points); skipped += r.skipped; }
+    catch (err) { errors.push(`${file.name}: ${err.message}`); }
+  }
+  e.target.value = '';
+  const fresh = dedupe(waypoints, added);
+  if (fresh.length) {
+    await db.putMany('waypoints', fresh);
+    await loadWaypoints();
+    const lons = fresh.map(p => p.lon), lats = fresh.map(p => p.lat);
+    follow = false; closeSheets();
+    if (fresh.length === 1) map.flyTo({ center: [lons[0], lats[0]], zoom: 14 });
+    else map.fitBounds([[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]], { padding: 60, maxZoom: 15 });
+  }
+  const dup = added.length - fresh.length;
+  let msg = `Imported ${fresh.length} waypoint${fresh.length === 1 ? '' : 's'}`;
+  if (dup) msg += `, ${dup} already here`;
+  if (skipped) msg += `, ${skipped} lines/areas skipped`;
+  if (errors.length) msg += `. ${errors.join('; ')}`;
+  toast(msg, 5000);
+});
+
+// ---------------- navigation ----------------
+function navTarget() { return S.nav ? waypoints.find(w => w.id === S.nav) : null; }
+function startNav(id) {
+  S.nav = id; save();
+  closeSheets();
+  if (compassNeedsPermission()) startCompass();
+  $('navView').classList.remove('hidden');
+  updateNav();
+}
+function stopNav() {
+  S.nav = null; save();
+  $('navView').classList.add('hidden');
+  $('navCard').classList.add('hidden');
+  map.getSource('navline') && map.getSource('navline').setData(emptyFC());
+}
+let navBearing = null;
+function updateNav() {
+  const t = navTarget();
+  if (!t) { $('navCard').classList.add('hidden'); return; }
+  $('navName').textContent = t.name;
+  $('navCardName').textContent = `To ${t.name}`;
+  $('navCard').classList.remove('hidden');
+  const f = sensors.fix;
+  if (!f) { $('navDist').textContent = '—'; $('navCardDist').textContent = 'Waiting for GPS'; return; }
+  const d = G.distanceM(f.lat, f.lon, t.lat, t.lon);
+  navBearing = G.bearingDeg(f.lat, f.lon, t.lat, t.lon);
+  const climb = (t.ele != null && f.alt != null) ? t.ele - f.alt : null;
+  $('navDist').textContent = G.fmtDistance(d, S.units);
+  $('navCardDist').textContent = `${G.fmtDistance(d, S.units)} · ${Math.round(navBearing)}° ${G.cardinal(navBearing)}`;
+  $('navBearing').textContent = `${Math.round(navBearing)}° ${G.cardinal(navBearing)}`;
+  $('navClimb').textContent = climb == null ? '—' : G.fmtElevDelta(climb, S.units);
+  $('navEta').textContent = G.fmtMinutes(G.etaMinutes(d, climb));
+  map.getSource('navline') && map.getSource('navline').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[f.lon, f.lat], [t.lon, t.lat]] } });
+  if (d < 15) $('navTurn').textContent = 'You are there';
+  updateNavArrow(d);
+}
+function updateNavArrow(dist) {
+  if (navBearing == null || $('navView').classList.contains('hidden')) return;
+  const h = trueHeading(S.decl);
+  $('navNoCompass').classList.toggle('hidden', h != null);
+  const rel = h == null ? navBearing : G.norm180(navBearing - h);
+  $('navArrow').setAttribute('transform', `translate(150 150) rotate(${rel.toFixed(1)})`);
+  if (dist != null && dist < 15) return;
+  if (h == null) { $('navTurn').textContent = `Head ${Math.round(navBearing)}° ${G.cardinal(navBearing)}`; return; }
+  const a = Math.abs(rel);
+  $('navTurn').textContent = a < 10 ? 'Straight ahead' : a > 160 ? 'Turn around' : `Turn ${rel > 0 ? 'right' : 'left'} ${Math.round(a)}°`;
+}
+function navToType(type) {
+  const [rlat, rlon] = refPoint();
+  const c = waypoints.filter(w => w.type === type).sort((a, b) => G.distanceM(rlat, rlon, a.lat, a.lon) - G.distanceM(rlat, rlon, b.lat, b.lon))[0];
+  if (!c) { toast(`No ${typeById(type).name} waypoint saved yet`); return; }
+  startNav(c.id);
+}
+$('navStop').addEventListener('click', stopNav);
+$('navCardStop').addEventListener('click', stopNav);
+$('navCardOpen').addEventListener('click', () => { $('navView').classList.remove('hidden'); updateNav(); });
+$('navMap').addEventListener('click', () => $('navView').classList.add('hidden'));
+$('navTruck').addEventListener('click', () => navToType('truck'));
+$('navCamp').addEventListener('click', () => navToType('camp'));
+
+// ---------------- downloads ----------------
+function visibleBBox() {
+  const c = map.getCanvas();
+  const w = c.clientWidth;
+  const sheetTop = $('sheetDownload').getBoundingClientRect().top;
+  const top = 120, bottom = Math.max(top + 80, sheetTop - 10);
+  const pts = [[10, top], [w - 10, top], [10, bottom], [w - 10, bottom]].map(p => map.unproject(p));
+  const lons = pts.map(p => p.lng), lats = pts.map(p => p.lat);
+  return [Math.min(...lons), Math.min(...lats), Math.max(...lons), Math.max(...lats)];
+}
+function dlLayers() {
+  return [['dlTopo', 'topo'], ['dlSat', 'sat'], ['dlHybrid', 'hybrid'], ['dlBlm', 'blm']].filter(([el]) => $(el).checked).map(([, l]) => l);
+}
+function updateDlBox() {
+  dlBBox = visibleBBox();
+  const [w, s, e, n] = dlBBox;
+  map.getSource('dlbox').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[w, s], [e, s], [e, n], [w, n], [w, s]] } });
+  const est = estimate(dlBBox, dlLayers(), +$('dlMaxZ').value);
+  const wMi = G.distanceM(s, w, s, e) / 1609.344, hMi = G.distanceM(s, w, n, w) / 1609.344;
+  const parcels = $('dlParcels').checked && intersectsCO(dlBBox) ? ' + parcels' : '';
+  const tooBig = est.tiles > 80000;
+  $('dlEstimate').textContent = `${wMi.toFixed(1)} × ${hMi.toFixed(1)} mi · ${est.tiles.toLocaleString()} tiles · about ${Math.round(est.mb)} MB${parcels}` + (tooBig ? ' — too big, zoom in or lower detail' : '');
+  $('dlStart').disabled = tooBig || !dlLayers().length || !!dlAbort;
+}
+async function renderAreas() {
+  const areas = (await db.all('areas')).sort((a, b) => b.created - a.created);
+  const ul = $('areaList'); ul.innerHTML = '';
+  if (!areas.length) ul.innerHTML = '<li class="muted small">Nothing saved yet.</li>';
+  for (const a of areas) {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="grow"><b></b><small>${a.layers.map(l => LAYERS[l] ? LAYERS[l].name : l).join(', ')} · ${Math.round(a.bytes / 1048576)} MB${a.failed ? ` · ${a.failed} tiles missing` : ''}</small></span><button class="btn small">View</button><button class="btn small danger-text">Delete</button>`;
+    li.querySelector('b').textContent = a.name;
+    const [view, del] = li.querySelectorAll('button');
+    view.addEventListener('click', () => { follow = false; map.fitBounds([[a.bbox[0], a.bbox[1]], [a.bbox[2], a.bbox[3]]], { padding: 30 }); });
+    del.addEventListener('click', async () => {
+      if (del.textContent === 'Delete') { del.textContent = 'Confirm'; return; }
+      del.disabled = true; del.textContent = '…';
+      await deleteArea(a);
+      storedParcels = await loadAllStoredParcels(); refreshParcels();
+      renderAreas();
+    });
+    ul.appendChild(li);
+  }
+  const si = await storageInfo();
+  $('storageText').textContent = si ? `Using ${Math.round(si.usedMB)} MB of ${Math.round(si.quotaMB).toLocaleString()} MB available${si.persisted ? '' : ' · storage not locked in yet (install to home screen)'}` : '';
+}
+function openDownload() {
+  openSheet('sheetDownload', { backdrop: false });
+  $('dlProgressWrap').classList.toggle('hidden', !dlAbort);
+  requestAnimationFrame(updateDlBox);
+  renderAreas();
+}
+$('menuDownload').addEventListener('click', openDownload);
+['dlTopo', 'dlSat', 'dlHybrid', 'dlBlm', 'dlParcels', 'dlMaxZ'].forEach(id => $(id).addEventListener('change', updateDlBox));
+$('dlCancel').addEventListener('click', () => { if (dlAbort) { dlAbort.abort(); } else closeSheets(); });
+$('dlStart').addEventListener('click', async () => {
+  if (!online && !navigator.onLine) { toast('You need a connection to download'); return; }
+  const bbox = dlBBox || visibleBBox();
+  const layers = dlLayers();
+  const maxZ = +$('dlMaxZ').value;
+  const name = $('dlName').value.trim() || `Area ${new Date().toLocaleDateString()}`;
+  await requestPersist();
+  dlAbort = new AbortController();
+  $('dlStart').disabled = true; $('dlCancel').textContent = 'Cancel';
+  $('dlProgressWrap').classList.remove('hidden');
+  const setP = (pct, text) => { $('dlBar').style.width = `${pct}%`; $('dlProgressText').textContent = text; };
+  try {
+    const area = await downloadArea({ name, bbox, layers, maxZ }, p => {
+      setP(p.done / p.total * 100, `${p.done.toLocaleString()} / ${p.total.toLocaleString()} tiles · ${Math.round(p.bytes / 1048576)} MB${p.failed ? ` · ${p.failed} failed` : ''}`);
+    }, dlAbort.signal);
+    if ($('dlParcels').checked && intersectsCO(bbox)) {
+      setP(100, 'Downloading parcel owners…');
+      try {
+        const feats = await fetchParcels(bbox, { max: 25000, signal: dlAbort.signal, onProgress: n => setP(100, `Parcels: ${n.toLocaleString()}`) });
+        await saveAreaParcels(area.id, feats);
+        storedParcels = await loadAllStoredParcels(); refreshParcels();
+      } catch (e) { if (e.name === 'AbortError') throw e; toast('Maps saved, but parcels failed: ' + e.message, 5000); }
+    }
+    toast(`Saved "${name}" for offline use${area.failed ? ` (${area.failed} tiles failed, try again to fill gaps)` : ''}`, 4000);
+    $('dlName').value = '';
+  } catch (e) {
+    toast(e.name === 'AbortError' ? 'Download cancelled' : `Download failed: ${e.message}`);
+  } finally {
+    dlAbort = null;
+    $('dlCancel').textContent = 'Close';
+    $('dlProgressWrap').classList.add('hidden');
+    updateDlBox(); renderAreas();
+  }
+});
+
+// ---------------- menu / settings ----------------
+$('menuBtn').addEventListener('click', () => {
+  $('setContacts').value = S.contacts; $('setName').value = S.name; $('setDecl').value = S.decl;
+  $('setUnits').value = S.units; $('setWake').checked = S.wake;
+  $('compassPermBtn').textContent = sensors.magHeading != null ? 'Compass working ✓' : 'Enable compass';
+  openSheet('sheetMenu');
+});
+$('setContacts').addEventListener('change', e => { S.contacts = e.target.value; save(); });
+$('setName').addEventListener('change', e => { S.name = e.target.value.trim(); save(); });
+$('setDecl').addEventListener('change', e => { const v = parseFloat(e.target.value); S.decl = isFinite(v) ? v : 0; save(); updateCoordBar(); });
+$('setUnits').addEventListener('change', e => { S.units = e.target.value; save(); toast('Units change fully after reopening the app'); updateCoordBar(); updateNav(); });
+$('setWake').addEventListener('change', e => { S.wake = e.target.checked; save(); keepAwake(); });
+$('compassPermBtn').addEventListener('click', async () => {
+  const ok = await startCompass();
+  setTimeout(() => { $('compassPermBtn').textContent = sensors.magHeading != null ? 'Compass working ✓' : ok ? 'No compass reading yet' : 'Compass blocked'; }, 1200);
+});
+
+// ---------------- wake lock ----------------
+let wakeLock = null;
+async function keepAwake() {
+  try {
+    if (S.wake && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+      if (!wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
+    } else if (!S.wake && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch { }
+}
+document.addEventListener('visibilitychange', keepAwake);
+
+// ---------------- panic ----------------
+function renderPanic() {
+  const c = panicCoords(sensors.fix, S.units);
+  $('panicCoords').textContent = c.main; $('panicCoords2').textContent = c.sub; $('panicAlt').textContent = c.alt;
+  const hasContacts = providers[0].available(S);
+  $('panicHint').textContent = hasContacts
+    ? 'Slide all the way right, then keep holding for 3 seconds. Let go to cancel.'
+    : 'No emergency contacts set. Add them in Menu → Settings. You can still call 911 below.';
+  $('slideTrack').classList.toggle('hidden', !hasContacts);
+}
+$('sosBtn').addEventListener('click', () => {
+  closeSheets();
+  $('panicSent').classList.add('hidden');
+  renderPanic();
+  $('panicView').classList.remove('hidden');
+});
+$('panicClose').addEventListener('click', () => $('panicView').classList.add('hidden'));
+setupSlider({
+  track: $('slideTrack'), knob: $('slideKnob'), fill: $('slideFill'), label: $('slideLabel'),
+  onFire: () => {
+    const msg = buildMessage(sensors.fix, S.name, S.units);
+    logPanic({ time: Date.now(), fix: sensors.fix, message: msg });
+    for (const p of providers) if (p.available(S)) p.send(msg, S);
+    $('panicSent').classList.remove('hidden');
+  },
+});
+
+// ---------------- network / startup ----------------
+window.addEventListener('online', () => { online = true; updateStatus(); loadViewParcels(); });
+window.addEventListener('offline', () => { online = false; updateStatus(); });
+
+map.on('load', async () => {
+  applyLayers();
+  await loadWaypoints();
+  storedParcels = await loadAllStoredParcels();
+  refreshParcels();
+  if (S.nav && navTarget()) updateNav(); else S.nav = null;
+  loadViewParcels();
+});
+
+startGPS();
+if (!compassNeedsPermission()) startCompass();
+keepAwake();
+updateStatus(); updateCoordBar();
+setInterval(updateStatus, 10000);
+
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+// First tap anywhere enables the iOS compass prompt once.
+if (compassNeedsPermission()) {
+  const once = () => { startCompass(); window.removeEventListener('touchend', once); };
+  window.addEventListener('touchend', once);
+}
