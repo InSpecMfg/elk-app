@@ -3,6 +3,7 @@ import * as G from './geo.js';
 import { LAYERS, DL_GROUPS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist } from './tiles.js';
 import { fetchParcels, saveAreaParcels, loadAllStoredParcels, intersectsCO } from './parcels.js';
 import { TYPES, typeById, parseFile, dedupe, toGPX } from './importers.js';
+import { badgeSVG, addIconsToMap } from './icons.js';
 import { sensors, startGPS, startCompass, compassNeedsPermission, trueHeading } from './sensors.js';
 import { buildMessage, providers, logPanic, setupSlider, panicCoords } from './panic.js';
 
@@ -12,7 +13,7 @@ const maplibregl = window.maplibregl;
 // ---------------- settings ----------------
 const DEFAULTS = {
   contacts: '', name: '', decl: 8, units: 'imperial', wake: true, coordFmt: 'dd',
-  base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true,
+  defaultIcon: 'pin', base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true,
   view: { center: [-107.4, 39.9], zoom: 9 }, nav: null,
 };
 const S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}'));
@@ -75,9 +76,9 @@ const map = new maplibregl.Map({
       { id: 'dlbox', type: 'line', source: 'dlbox', paint: { 'line-color': '#FF6B1A', 'line-width': 3, 'line-dasharray': [2, 1] } },
       { id: 'acc', type: 'fill', source: 'acc', paint: { 'fill-color': '#2B8CFF', 'fill-opacity': 0.12 } },
       { id: 'navline', type: 'line', source: 'navline', paint: { 'line-color': '#FF6B1A', 'line-width': 3, 'line-dasharray': [1.5, 1.5] } },
-      { id: 'wpts', type: 'circle', source: 'wpts', paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 8, 4, 14, 8, 17, 11],
-        'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 2.5 } },
+      { id: 'wpts', type: 'symbol', source: 'wpts', layout: {
+        'icon-image': ['get', 'icon'], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 7, 0.55, 12, 0.85, 15, 1.1] } },
     ],
   },
   center: S.view.center, zoom: S.view.zoom, maxZoom: 19, minZoom: 4,
@@ -118,7 +119,7 @@ function applyLayers() {
 function wptFC() {
   return { type: 'FeatureCollection', features: waypoints.map(p => ({
     type: 'Feature', geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
-    properties: { id: p.id, color: typeById(p.type).color },
+    properties: { id: p.id, icon: `wp-${typeById(p.type).id}` },
   })) };
 }
 let labelMarkers = [];
@@ -133,7 +134,7 @@ function updateLabels() {
     if (!b.contains([p.lon, p.lat])) continue;
     const el = document.createElement('div');
     el.textContent = p.name;
-    el.style.cssText = 'color:#fff;font:600 12px system-ui;text-shadow:0 0 3px #000,0 0 3px #000;transform:translate(14px,-2px);white-space:nowrap;pointer-events:none';
+    el.style.cssText = 'color:#fff;font:600 12px system-ui;text-shadow:0 0 3px #000,0 0 3px #000;transform:translate(19px,0);white-space:nowrap;pointer-events:none';
     labelMarkers.push(new maplibregl.Marker({ element: el, anchor: 'left' }).setLngLat([p.lon, p.lat]).addTo(map));
     n++;
   }
@@ -345,7 +346,7 @@ function buildTypeGrid(container, selected, onPick) {
   for (const t of TYPES) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.innerHTML = `<span class="tdot" style="background:${t.color}"></span>${t.name}`;
+    b.innerHTML = `${badgeSVG(t.id, 34)}<span>${t.name}</span>`;
     b.classList.toggle('on', t.id === selected);
     b.addEventListener('click', () => {
       container.querySelectorAll('button').forEach(x => x.classList.remove('on'));
@@ -358,7 +359,8 @@ function buildTypeGrid(container, selected, onPick) {
 // ---------------- mark ----------------
 async function markAt(lat, lon, ele, note) {
   const n = waypoints.length + 1;
-  const p = { id: uid(), name: `WP ${n}`, type: 'pin', lat, lon, ele: ele ?? null, notes: note || '', created: Date.now(), source: 'mark' };
+  const type = typeById(S.defaultIcon).id;
+  const p = { id: uid(), name: type === 'pin' ? `WP ${n}` : `${typeById(type).name} ${n}`, type, lat, lon, ele: ele ?? null, notes: note || '', created: Date.now(), source: 'mark' };
   await putWaypoint(p);
   lastMarkId = p.id;
   if (navigator.vibrate) navigator.vibrate(40);
@@ -366,10 +368,11 @@ async function markAt(lat, lon, ele, note) {
   $('markNameInput').value = '';
   const time = new Date(p.created).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   $('markMeta').textContent = `${G.fmtElev(p.ele, S.units)} · ${G.fmtDD(lat, lon)} · ${time}${note ? ' · ' + note : ''}`;
-  buildTypeGrid($('typeGrid'), 'pin', async id => {
+  buildTypeGrid($('typeGrid'), type, async id => {
     const w = waypoints.find(x => x.id === lastMarkId); if (!w) return;
+    const auto = /^WP \d+$/.test(w.name) || TYPES.some(t => w.name === `${t.name} ${n}`);
     w.type = id;
-    if (/^WP \d+$/.test(w.name)) { w.name = `${typeById(id).name} ${n}`; $('markName').textContent = w.name; }
+    if (auto) { w.name = id === 'pin' ? `WP ${n}` : `${typeById(id).name} ${n}`; $('markName').textContent = w.name; }
     await putWaypoint(w);
   });
   openSheet('sheetMark', { backdrop: false });
@@ -423,7 +426,7 @@ function renderList() {
   for (const { p, d } of rows.slice(0, 300)) {
     const li = document.createElement('li');
     const brg = G.bearingDeg(rlat, rlon, p.lat, p.lon);
-    li.innerHTML = `<span class="tdot" style="background:${typeById(p.type).color}"></span><span class="grow"><b></b><small>${typeById(p.type).name}</small></span><span class="dist">${G.fmtDistance(d, S.units)} ${G.cardinal(brg)}</span>`;
+    li.innerHTML = `${badgeSVG(p.type, 30)}<span class="grow"><b></b><small>${typeById(p.type).name}</small></span><span class="dist">${G.fmtDistance(d, S.units)} ${G.cardinal(brg)}</span>`;
     li.querySelector('b').textContent = p.name;
     li.addEventListener('click', () => openWpt(p.id));
     ul.appendChild(li);
@@ -677,6 +680,8 @@ $('dlStart').addEventListener('click', async () => {
 $('menuBtn').addEventListener('click', () => {
   $('setContacts').value = S.contacts; $('setName').value = S.name; $('setDecl').value = S.decl;
   $('setUnits').value = S.units; $('setWake').checked = S.wake;
+  $('setIcon').innerHTML = TYPES.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
+  $('setIcon').value = typeById(S.defaultIcon).id;
   $('compassPermBtn').textContent = sensors.magHeading != null ? 'Compass working ✓' : 'Enable compass';
   openSheet('sheetMenu');
 });
@@ -684,6 +689,7 @@ $('setContacts').addEventListener('change', e => { S.contacts = e.target.value; 
 $('setName').addEventListener('change', e => { S.name = e.target.value.trim(); save(); });
 $('setDecl').addEventListener('change', e => { const v = parseFloat(e.target.value); S.decl = isFinite(v) ? v : 0; save(); updateCoordBar(); });
 $('setUnits').addEventListener('change', e => { S.units = e.target.value; save(); toast('Units change fully after reopening the app'); updateCoordBar(); updateNav(); });
+$('setIcon').addEventListener('change', e => { S.defaultIcon = e.target.value; save(); toast(`New waypoints start as ${typeById(S.defaultIcon).name}`); });
 $('setWake').addEventListener('change', e => { S.wake = e.target.checked; save(); keepAwake(); });
 $('compassPermBtn').addEventListener('click', async () => {
   const ok = await startCompass();
@@ -734,6 +740,7 @@ window.addEventListener('offline', () => { online = false; updateStatus(); });
 
 map.on('load', async () => {
   applyLayers();
+  await addIconsToMap(map);
   await loadWaypoints();
   storedParcels = await loadAllStoredParcels();
   refreshParcels();

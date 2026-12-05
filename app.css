@@ -91,10 +91,11 @@ h2{font-size:17px;margin:14px 0 8px}
 .help ol{padding-left:20px;margin:8px 0}
 
 .saved-pill{display:inline-block;background:var(--ink);color:#141713;font-weight:700;padding:8px 14px;border-radius:999px}
-.type-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0}
-.type-grid button{min-height:76px;border-radius:14px;border:2px solid transparent;background:var(--panel2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:14px;font-weight:600}
+.type-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:10px 0}
+.type-grid button{min-height:72px;border-radius:14px;border:2px solid transparent;background:var(--panel2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:12px;font-weight:600;padding:4px 2px;line-height:1.1;text-align:center}
 .type-grid button.on{border-color:var(--orange);background:#3A2A20}
-.small-grid button{min-height:52px;font-size:13px}
+.small-grid button{min-height:64px}
+.wpt-list li svg{flex:none}
 .tdot{width:14px;height:14px;border-radius:50%;border:2px solid #fff}
 
 .chips{display:flex;gap:6px;overflow-x:auto;padding:8px 0}

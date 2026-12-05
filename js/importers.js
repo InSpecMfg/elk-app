@@ -1,28 +1,32 @@
 // Waypoint import (GPX, KML, KMZ, GeoJSON - what onX exports) and GPX export.
 import { uid } from './db.js';
 
-export const TYPES = [
-  { id: 'pin',    name: 'Pin',      color: '#FF6B1A' },
-  { id: 'elk',    name: 'Elk seen', color: '#E03A3A' },
-  { id: 'wallow', name: 'Wallow',   color: '#2B8CFF' },
-  { id: 'sign',   name: 'Sign/rub', color: '#A0612B' },
-  { id: 'glass',  name: 'Glass pt', color: '#E8C547' },
-  { id: 'bed',    name: 'Bedding',  color: '#B36BFF' },
-  { id: 'water',  name: 'Water',    color: '#3FD0D4' },
-  { id: 'camp',   name: 'Camp',     color: '#4CBF4C' },
-  { id: 'truck',  name: 'Truck',    color: '#F2F1EA' },
-];
-export const typeById = id => TYPES.find(t => t.id === id) || TYPES[0];
+import { TYPES, typeById } from './icons.js';
+export { TYPES, typeById };
 
 const KEYWORDS = [
-  ['truck', /truck|parking|park(ed)?\b|trailhead|\bth\b|vehicle|rig\b/i],
-  ['camp', /camp|tent|wall tent/i],
+  ['parking', /parking|trailhead|\bth\b/i],
+  ['truck', /truck|vehicle|rig\b|park(ed)?\b/i],
+  ['camp', /camp|tent/i],
+  ['gate', /gate/i],
   ['wallow', /wallow/i],
-  ['water', /water|spring|seep|pond|tank|creek/i],
-  ['bed', /bed/i],
+  ['water', /water|spring|seep|pond|tank|creek|stock/i],
+  ['bed', /\bbed/i],
   ['glass', /glass|overlook|vantage|knob|view/i],
-  ['sign', /rub|sign|scrape|track|scat|poop/i],
-  ['elk', /elk|bull|cow|herd|kill|shot|blood/i],
+  ['stand', /stand\b|tree ?stand/i],
+  ['blind', /blind/i],
+  ['cam', /cam(era)?\b|cell ?cam|trail ?cam/i],
+  ['sign', /rub/i],
+  ['tracks', /track/i],
+  ['scat', /scat|poop|pellet/i],
+  ['trail', /trail/i],
+  ['shed', /shed/i],
+  ['blood', /blood/i],
+  ['kill', /kill|shot|down\b/i],
+  ['bugle', /bugl/i],
+  ['food', /feed|meadow|park\b|clearing|food/i],
+  ['hazard', /hazard|danger|cliff|bog/i],
+  ['elk', /elk|bull|cow|herd/i],
 ];
 export function guessType(name) {
   for (const [id, re] of KEYWORDS) if (re.test(name || '')) return id;

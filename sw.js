@@ -1,9 +1,9 @@
 // App shell cache. Map tiles are cached separately by js/tiles.js.
-const VERSION = 'elkmap-shell-v2';
+const VERSION = 'elkmap-shell-v3';
 const SHELL = [
   './', 'index.html', 'app.css', 'manifest.webmanifest',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'vendor/fflate.js',
-  'js/main.js', 'js/db.js', 'js/geo.js', 'js/tiles.js', 'js/parcels.js', 'js/importers.js', 'js/sensors.js', 'js/panic.js',
+  'js/main.js', 'js/db.js', 'js/geo.js', 'js/tiles.js', 'js/parcels.js', 'js/importers.js', 'js/sensors.js', 'js/panic.js', 'js/icons.js',
   'data/states.geojson',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
