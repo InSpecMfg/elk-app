@@ -9,6 +9,9 @@ No build step: plain HTML, CSS and JavaScript, with MapLibre GL and fflate kept 
 - **Roads:** USGS roads (highway, county, 4WD), plus the USFS Motor Vehicle Use Map overlay showing Forest Service roads and trails open to vehicles.
 - **Hunt units:** Colorado big game GMU boundaries from CPW, with labels, your current unit in the position readout, and tap-for-unit info. They're stored on the phone after the first load (refreshed every 30 days). Add other states in `SOURCES` in `js/units.js`.
 - **Waypoint icons and colors:** 24 icons in a picker, plus a 12-color palette or the icon's own color, with a default icon and color in Settings.
+- **Rivers and lakes:** USGS NHD streams, rivers and lakes drawn sharp, with names; downloadable for offline.
+- **One-handed use:** every control sits in the bottom of the screen within thumb reach, including the map buttons, sheets and SOS. There's a left/right-handed switch in Menu.
+- **Sharp maps:** imagery, contours and roads load at 2x resolution for phone screens. Failed tiles retry and reload on their own, and Menu → Map layer status shows per-layer results.
 - **State lines:** US Census boundaries, built into the app so they work offline everywhere.
 - **Public land overlay:** BLM Surface Management Agency layer (BLM, USFS, state, etc.). It has detail to zoom 14.
 - **Colorado parcels and owners:** free Colorado OIT public parcel composite. It only covers counties that share their parcels publicly. Tap a parcel to see owner, mailing address, acres and parcel ID.
@@ -30,6 +33,7 @@ No build step: plain HTML, CSS and JavaScript, with MapLibre GL and fflate kept 
 | Contours, roads | USGS (`carto.nationalmap.gov`) | Free |
 | Forest Service roads | USFS MVUM (`apps.fs.usda.gov`) | Free |
 | CO hunt units (GMU) | CPW `CPWAdminData` FeatureServer layer 6 | Free |
+| Rivers & lakes | USGS NHD (`hydro.nationalmap.gov`) | Free |
 | State lines | US Census via us-atlas, `data/states.geojson` | Free |
 | Public land | BLM SMA cached map service (`gis.blm.gov`) | Free |
 | CO parcels | Colorado OIT `Colorado_Public_Parcels` (`gis.colorado.gov`) | Free (public counties only) |

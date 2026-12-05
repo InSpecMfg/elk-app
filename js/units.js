@@ -69,29 +69,30 @@ export function unitAt(fc, lon, lat) {
 
 // A point inside the largest ring: widest inside span along the ring's middle latitude.
 function ringArea(r) { let a = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += (r[j][0] + r[i][0]) * (r[j][1] - r[i][1]); return Math.abs(a / 2); }
+export function labelPoint(f) {
+  let best = null, bestA = 0;
+  for (const poly of polysOf(f.geometry)) { const a = ringArea(poly[0]); if (a > bestA) { bestA = a; best = poly[0]; } }
+  if (!best) return null;
+  let minY = Infinity, maxY = -Infinity;
+  for (const [, y] of best) { minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
+  let pt = null, widest = 0;
+  for (const frac of [0.5, 0.4, 0.6, 0.3, 0.7]) {
+    const y = minY + (maxY - minY) * frac;
+    const xs = [];
+    for (let i = 0, j = best.length - 1; i < best.length; j = i++) {
+      const [xi, yi] = best[i], [xj, yj] = best[j];
+      if ((yi > y) !== (yj > y)) xs.push((xj - xi) * (y - yi) / (yj - yi) + xi);
+    }
+    xs.sort((a, b) => a - b);
+    for (let k = 0; k + 1 < xs.length; k += 2) {
+      const w = xs[k + 1] - xs[k];
+      if (w > widest) { widest = w; pt = [(xs[k] + xs[k + 1]) / 2, y]; }
+    }
+  }
+  return pt ? { lon: pt[0], lat: pt[1], size: bestA } : null;
+}
 export function labelPoints(fc) {
   const out = [];
-  for (const f of fc.features) {
-    let best = null, bestA = 0;
-    for (const poly of polysOf(f.geometry)) { const a = ringArea(poly[0]); if (a > bestA) { bestA = a; best = poly[0]; } }
-    if (!best) continue;
-    let minY = Infinity, maxY = -Infinity;
-    for (const [, y] of best) { minY = Math.min(minY, y); maxY = Math.max(maxY, y); }
-    let pt = null, widest = 0;
-    for (const frac of [0.5, 0.4, 0.6, 0.3, 0.7]) {
-      const y = minY + (maxY - minY) * frac;
-      const xs = [];
-      for (let i = 0, j = best.length - 1; i < best.length; j = i++) {
-        const [xi, yi] = best[i], [xj, yj] = best[j];
-        if ((yi > y) !== (yj > y)) xs.push((xj - xi) * (y - yi) / (yj - yi) + xi);
-      }
-      xs.sort((a, b) => a - b);
-      for (let k = 0; k + 1 < xs.length; k += 2) {
-        const w = xs[k + 1] - xs[k];
-        if (w > widest) { widest = w; pt = [(xs[k] + xs[k + 1]) / 2, y]; }
-      }
-    }
-    if (pt) out.push({ lon: pt[0], lat: pt[1], props: f.properties, size: bestA });
-  }
+  for (const f of fc.features) { const p = labelPoint(f); if (p) out.push({ ...p, props: f.properties }); }
   return out;
 }

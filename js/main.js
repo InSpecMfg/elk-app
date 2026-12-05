@@ -1,9 +1,10 @@
 import { db, uid } from './db.js';
 import * as G from './geo.js';
-import { LAYERS, DL_GROUPS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist } from './tiles.js';
+import { LAYERS, DL_GROUPS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist, sourceMaxzoom, sourceTileSize, tileStats, clearBrowseCache } from './tiles.js';
+import { fetchWater, saveAreaWater, loadAllStoredWater, waterLabels } from './water.js';
 import { fetchParcels, saveAreaParcels, loadAllStoredParcels, intersectsCO } from './parcels.js';
 import { TYPES, typeById, parseFile, dedupe, toGPX } from './importers.js';
-import { loadUnits, unitAt, labelPoints } from './units.js';
+import { loadUnits, unitAt, labelPoints, labelPoint } from './units.js';
 import { badgeSVG, addIconsToMap, ensureIcon, imageId, COLORS } from './icons.js';
 import { sensors, startGPS, startCompass, compassNeedsPermission, trueHeading } from './sensors.js';
 import { buildMessage, providers, logPanic, setupSlider, panicCoords } from './panic.js';
@@ -14,7 +15,7 @@ const maplibregl = window.maplibregl;
 // ---------------- settings ----------------
 const DEFAULTS = {
   contacts: '', name: '', decl: 8, units: 'imperial', wake: true, coordFmt: 'dd',
-  defaultIcon: 'pin', defaultColor: null, base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true, ovUnits: true,
+  defaultIcon: 'pin', defaultColor: null, base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true, ovUnits: true, ovWater: true, hand: 'right', cacheVer: 0,
   view: { center: [-107.4, 39.9], zoom: 9 }, nav: null,
 };
 const S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}'));
@@ -40,10 +41,28 @@ function toast(msg, ms = 2600) {
 }
 
 // ---------------- map ----------------
-registerProtocol(maplibregl, ok => { if (ok !== online) { online = ok; updateStatus(); } });
+// When a layer's tiles fail while online, reload that layer a little later so
+// blank squares fill in on their own (no app restart needed).
+const reloadTimers = {}, lastReload = {};
+function reloadLayer(id, delay = 12000) {
+  if (reloadTimers[id]) return;
+  const wait = Math.max(delay, 40000 - (Date.now() - (lastReload[id] || 0)));
+  reloadTimers[id] = setTimeout(() => {
+    reloadTimers[id] = null;
+    if (!navigator.onLine) return;
+    lastReload[id] = Date.now();
+    const src = map.getSource(id);
+    if (src && src.setTiles) src.setTiles([tileTemplate(id)]);
+  }, wait);
+}
+registerProtocol(maplibregl, {
+  onNetworkState: ok => { if (ok !== online) { online = ok; updateStatus(); } },
+  onLayerFailed: id => reloadLayer(id),
+});
+if (S.cacheVer !== 3) { clearBrowseCache(); S.cacheVer = 3; save(); }
 
 const rasterSource = id => ({
-  type: 'raster', tiles: [tileTemplate(id)], tileSize: 256, maxzoom: LAYERS[id].maxzoom,
+  type: 'raster', tiles: [tileTemplate(id)], tileSize: sourceTileSize(id), maxzoom: sourceMaxzoom(id),
   attribution: LAYERS[id].attribution,
 });
 const emptyFC = () => ({ type: 'FeatureCollection', features: [] });
@@ -57,6 +76,7 @@ const map = new maplibregl.Map({
       roads: rasterSource('roads'), mvum: rasterSource('mvum'), blm: rasterSource('blm'),
       states: { type: 'geojson', data: 'data/states.geojson' },
       units: { type: 'geojson', data: emptyFC() },
+      water: { type: 'geojson', data: emptyFC(), attribution: 'USGS NHD' },
       parcels: { type: 'geojson', data: emptyFC() },
       acc: { type: 'geojson', data: emptyFC() },
       navline: { type: 'geojson', data: emptyFC() },
@@ -69,6 +89,12 @@ const map = new maplibregl.Map({
       { id: 'sat', type: 'raster', source: 'sat', layout: { visibility: 'none' } },
       { id: 'naip', type: 'raster', source: 'naip', minzoom: 14, layout: { visibility: 'none' } },
       { id: 'contours', type: 'raster', source: 'contours', minzoom: 11, layout: { visibility: 'none' } },
+      { id: 'water-fill', type: 'fill', source: 'water', filter: ['!=', ['get', 'kind'], 'stream'], paint: { 'fill-color': '#2E8EE6', 'fill-opacity': 0.6, 'fill-outline-color': '#9ED4FF' } },
+      { id: 'water-line', type: 'line', source: 'water', filter: ['all', ['==', ['get', 'kind'], 'stream'], ['==', ['get', 'seasonal'], 0]],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#45AEFF', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.2, 14, 2.4, 17, 4] } },
+      { id: 'water-line-seasonal', type: 'line', source: 'water', filter: ['all', ['==', ['get', 'kind'], 'stream'], ['==', ['get', 'seasonal'], 1]],
+        paint: { 'line-color': '#45AEFF', 'line-opacity': 0.85, 'line-dasharray': [3, 2], 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.8, 14, 1.6, 17, 2.6] } },
       { id: 'blm', type: 'raster', source: 'blm', paint: { 'raster-opacity': 0.45 } },
       { id: 'roads', type: 'raster', source: 'roads', minzoom: 8, layout: { visibility: 'none' } },
       { id: 'mvum', type: 'raster', source: 'mvum', minzoom: 10, layout: { visibility: 'none' } },
@@ -87,11 +113,30 @@ const map = new maplibregl.Map({
     ],
   },
   center: S.view.center, zoom: S.view.zoom, maxZoom: 19, minZoom: 4,
-  attributionControl: { compact: true },
+  attributionControl: false,
   dragRotate: false, pitchWithRotate: false, touchPitch: false,
 });
 map.touchZoomRotate.disableRotation();
-map.addControl(new maplibregl.ScaleControl({ unit: S.units === 'metric' ? 'metric' : 'imperial' }), 'bottom-left');
+// Scale bar and credits go on the side away from your thumb.
+const scaleCtl = new maplibregl.ScaleControl({ unit: S.units === 'metric' ? 'metric' : 'imperial' });
+const attribCtl = new maplibregl.AttributionControl({ compact: true });
+function placeControls() {
+  try { map.removeControl(scaleCtl); map.removeControl(attribCtl); } catch { }
+  const away = S.hand === 'left' ? 'right' : 'left';
+  map.addControl(scaleCtl, `bottom-${away}`);
+  map.addControl(attribCtl, `bottom-${away}`);
+  // Start the credits collapsed (an "i" button) so they don't cover the map.
+  const c = attribCtl._container;
+  if (c) { c.classList.remove('maplibregl-compact-show'); c.removeAttribute('open'); }
+}
+// Keep the side buttons just above the bottom panel, whatever its height.
+new ResizeObserver(() => document.documentElement.style.setProperty('--bottomH', `${$('bottom').offsetHeight}px`)).observe($('bottom'));
+function applyHand() {
+  document.body.classList.toggle('left-hand', S.hand === 'left');
+  document.querySelectorAll('#handSeg button').forEach(b => b.classList.toggle('on', b.dataset.hand === S.hand));
+  placeControls();
+}
+applyHand();
 
 // User location marker
 const meEl = document.createElement('div');
@@ -105,7 +150,11 @@ function applyLayers() {
   const vis = (id, on) => map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
   const imagery = S.base !== 'topo';
   vis('topo', !imagery); vis('sat', imagery); vis('naip', imagery);
-  vis('contours', S.base === 'hybrid');
+  // Hybrid always gets contours. Topo gets the sharp contour overlay once zoomed in,
+  // where the topo map's own lines start to blur.
+  vis('contours', S.base !== 'sat');
+  map.setLayerZoomRange('contours', S.base === 'topo' ? 13 : 11, 24);
+  for (const id of ['water-fill', 'water-line', 'water-line-seasonal']) vis(id, S.ovWater);
   vis('roads', S.ovRoads || S.base === 'hybrid');
   vis('mvum', S.ovMvum);
   vis('states', S.ovStates); vis('states-casing', S.ovStates);
@@ -116,7 +165,7 @@ function applyLayers() {
   map.setLayoutProperty('wpts', 'visibility', S.ovWpts ? 'visible' : 'none');
   document.querySelectorAll('#baseSeg button').forEach(b => b.classList.toggle('on', b.dataset.base === S.base));
   $('ovRoads').checked = S.ovRoads || S.base === 'hybrid'; $('ovRoads').disabled = S.base === 'hybrid';
-  $('ovMvum').checked = S.ovMvum; $('ovStates').checked = S.ovStates; $('ovUnits').checked = S.ovUnits;
+  $('ovMvum').checked = S.ovMvum; $('ovStates').checked = S.ovStates; $('ovUnits').checked = S.ovUnits; $('ovWater').checked = S.ovWater;
   $('ovBlm').checked = S.ovBlm; $('ovParcels').checked = S.ovParcels; $('ovWpts').checked = S.ovWpts; $('ovOpacity').value = S.ovOpacity;
   updateLabels();
 }
@@ -333,14 +382,64 @@ $('centerBtn').addEventListener('click', () => {
   map.easeTo({ zoom: Math.max(map.getZoom(), 14), duration: 0 });
   followCamera();
 });
+$('zoomInBtn').addEventListener('click', () => map.easeTo({ zoom: Math.min(map.getMaxZoom(), map.getZoom() + 1), duration: 250 }));
+$('zoomOutBtn').addEventListener('click', () => map.easeTo({ zoom: map.getZoom() - 1, duration: 250 }));
 map.on('dragstart', () => { follow = false; });
 map.on('moveend', () => {
   const c = map.getCenter();
   S.view = { center: [c.lng, c.lat], zoom: map.getZoom() }; save();
   updateLabels();
   loadViewParcels();
+  loadViewWater();
   if (!$('sheetDownload').classList.contains('hidden')) updateDlBox();
 });
+
+// ---------------- rivers & lakes ----------------
+let storedWater = new Map(), viewWater = new Map(), waterAbort = null, waterTimer = null, waterMarkers = [];
+function allWater() {
+  const all = new Map(storedWater);
+  for (const [k, v] of viewWater) all.set(k, v);
+  return [...all.values()];
+}
+function refreshWater() {
+  const src = map.getSource('water');
+  if (src) src.setData({ type: 'FeatureCollection', features: allWater() });
+  updateWaterLabels();
+}
+function updateWaterLabels() {
+  for (const m of waterMarkers) m.remove();
+  waterMarkers = [];
+  if (!S.ovWater || map.getZoom() < 12) return;
+  const b = map.getBounds();
+  const labels = waterLabels(allWater(), c => b.contains(c), labelPoint).slice(0, map.getZoom() >= 14 ? 30 : 15);
+  for (const l of labels) {
+    const el = document.createElement('div');
+    el.className = 'water-label';
+    el.textContent = l.name;
+    waterMarkers.push(new maplibregl.Marker({ element: el }).setLngLat([l.lon, l.lat]).addTo(map));
+  }
+}
+function loadViewWater() {
+  clearTimeout(waterTimer);
+  updateWaterLabels();
+  if (!S.ovWater || !online || map.getZoom() < 11) return;
+  waterTimer = setTimeout(async () => {
+    const b = map.getBounds();
+    const bbox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
+    if (waterAbort) waterAbort.abort();
+    waterAbort = new AbortController();
+    const st = (tileStats.water ||= { ok: 0, cached: 0, fail: 0, lastErr: '', lastErrTime: 0 });
+    try {
+      const feats = await fetchWater(bbox, { max: 6000, signal: waterAbort.signal });
+      if (viewWater.size > 20000) viewWater.clear();
+      for (const f of feats) viewWater.set(f.id, f);
+      st.ok++;
+      refreshWater();
+    } catch (e) {
+      if (e.name !== 'AbortError') { st.fail++; st.lastErr = e.message; st.lastErrTime = Date.now(); }
+    }
+  }, 350);
+}
 
 $('coordBar').addEventListener('click', () => {
   const i = G.COORD_FORMATS.indexOf(S.coordFmt);
@@ -362,11 +461,12 @@ function closeSheets() {
   if (dlBBox) { dlBBox = null; map.getSource('dlbox').setData(emptyFC()); }
 }
 $('backdrop').addEventListener('click', closeSheets);
-// swipe down on handle closes
+document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', closeSheets));
+// swipe down closes (unless you're scrolling a list inside the sheet)
 for (const s of SHEETS) {
   let y0 = null;
-  const el = $(s);
-  el.addEventListener('touchstart', e => { if (el.scrollTop <= 0) y0 = e.touches[0].clientY; }, { passive: true });
+  const el = $(s), body = el.querySelector('.sheet-body');
+  el.addEventListener('touchstart', e => { if (!body || !body.contains(e.target) || body.scrollTop <= 0) y0 = e.touches[0].clientY; }, { passive: true });
   el.addEventListener('touchend', e => { if (y0 != null && e.changedTouches[0].clientY - y0 > 90) closeSheets(); y0 = null; }, { passive: true });
 }
 
@@ -382,6 +482,7 @@ $('ovRoads').addEventListener('change', e => { S.ovRoads = e.target.checked; sav
 $('ovMvum').addEventListener('change', e => { S.ovMvum = e.target.checked; save(); applyLayers(); if (S.ovMvum && map.getZoom() < 10) toast('Zoom in to see Forest Service roads'); });
 $('ovUnits').addEventListener('change', e => { S.ovUnits = e.target.checked; save(); applyLayers(); if (S.ovUnits && !unitsFC) initUnits(); });
 $('unitsRefresh').addEventListener('click', () => initUnits(true));
+$('ovWater').addEventListener('change', e => { S.ovWater = e.target.checked; save(); applyLayers(); if (S.ovWater) { if (map.getZoom() < 11) toast('Zoom in to see rivers and lakes'); loadViewWater(); } else updateWaterLabels(); });
 $('ovStates').addEventListener('change', e => { S.ovStates = e.target.checked; save(); applyLayers(); });
 $('ovWpts').addEventListener('change', e => { S.ovWpts = e.target.checked; save(); applyLayers(); });
 $('ovOpacity').addEventListener('input', e => { S.ovOpacity = +e.target.value; save(); applyLayers(); });
@@ -498,11 +599,13 @@ function renderList() {
     .filter(p => (listFilter === 'all' || p.type === listFilter) && (!q || p.name.toLowerCase().includes(q) || (p.notes || '').toLowerCase().includes(q)))
     .map(p => ({ p, d: G.distanceM(rlat, rlon, p.lat, p.lon) }))
     .sort((a, b) => a.d - b.d);
-  $('wptCount').textContent = `(${waypoints.length})`;
+  $('wptCount').textContent = `${waypoints.length} waypoint${waypoints.length === 1 ? '' : 's'}`;
   const ul = $('wptList');
   ul.innerHTML = '';
   if (!rows.length) { ul.innerHTML = `<li><span class="muted">${waypoints.length ? 'No matches' : 'No waypoints yet. Tap Mark, or import from onX.'}</span></li>`; return; }
-  for (const { p, d } of rows.slice(0, 300)) {
+  if (rows.length > 300) ul.insertAdjacentHTML('beforeend', `<li class="muted small">${rows.length - 300} farther ones hidden. Search to narrow.</li>`);
+  // Nearest at the bottom, closest to your thumb.
+  for (const { p, d } of rows.slice(0, 300).reverse()) {
     const li = document.createElement('li');
     const brg = G.bearingDeg(rlat, rlon, p.lat, p.lon);
     li.innerHTML = `${badgeSVG(p.type, 30, p.color)}<span class="grow"><b></b><small>${typeById(p.type).name}</small></span><span class="dist">${G.fmtDistance(d, S.units)} ${G.cardinal(brg)}</span>`;
@@ -510,7 +613,8 @@ function renderList() {
     li.addEventListener('click', () => openWpt(p.id));
     ul.appendChild(li);
   }
-  if (rows.length > 300) ul.insertAdjacentHTML('beforeend', `<li class="muted small">${rows.length - 300} more — search to narrow</li>`);
+  const body = ul.closest('.sheet-body');
+  requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
 }
 $('pointsBtn').addEventListener('click', () => { $('wptSearch').value = ''; renderList(); openSheet('sheetPoints'); });
 $('wptSearch').addEventListener('input', renderList);
@@ -658,7 +762,8 @@ function updateNavArrow(dist) {
 }
 function navToType(type) {
   const [rlat, rlon] = refPoint();
-  const c = waypoints.filter(w => w.type === type).sort((a, b) => G.distanceM(rlat, rlon, a.lat, a.lon) - G.distanceM(rlat, rlon, b.lat, b.lon))[0];
+  const types = type === 'truck' ? ['truck', 'parking'] : [type];
+  const c = waypoints.filter(w => types.includes(w.type)).sort((a, b) => G.distanceM(rlat, rlon, a.lat, a.lon) - G.distanceM(rlat, rlon, b.lat, b.lon))[0];
   if (!c) { toast(`No ${typeById(type).name} waypoint saved yet`); return; }
   startNav(c.id);
 }
@@ -689,8 +794,9 @@ function updateDlBox() {
   map.getSource('dlbox').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[w, s], [e, s], [e, n], [w, n], [w, s]] } });
   const est = estimate(dlBBox, dlLayers(), +$('dlMaxZ').value);
   const wMi = G.distanceM(s, w, s, e) / 1609.344, hMi = G.distanceM(s, w, n, w) / 1609.344;
-  const parcels = $('dlParcels').checked && intersectsCO(dlBBox) ? ' + parcels' : '';
-  const tooBig = est.tiles > 80000;
+  const extras = [$('dlWater').checked ? 'water' : '', $('dlParcels').checked && intersectsCO(dlBBox) ? 'parcels' : ''].filter(Boolean);
+  const parcels = extras.length ? ` + ${extras.join(' + ')}` : '';
+  const tooBig = est.tiles > 40000 || est.mb > 3000;
   $('dlEstimate').textContent = `${wMi.toFixed(1)} × ${hMi.toFixed(1)} mi · ${est.tiles.toLocaleString()} tiles · about ${Math.round(est.mb)} MB${parcels}` + (tooBig ? ' — too big, zoom in or lower detail' : '');
   $('dlStart').disabled = tooBig || !dlLayers().length || !!dlAbort;
 }
@@ -723,7 +829,7 @@ function openDownload() {
   renderAreas();
 }
 $('menuDownload').addEventListener('click', openDownload);
-['dlTopo', 'dlSat', 'dlContours', 'dlRoads', 'dlBlm', 'dlParcels', 'dlMaxZ'].forEach(id => $(id).addEventListener('change', updateDlBox));
+['dlTopo', 'dlSat', 'dlContours', 'dlRoads', 'dlWater', 'dlBlm', 'dlParcels', 'dlMaxZ'].forEach(id => $(id).addEventListener('change', updateDlBox));
 $('dlCancel').addEventListener('click', () => { if (dlAbort) { dlAbort.abort(); } else closeSheets(); });
 $('dlStart').addEventListener('click', async () => {
   if (!online && !navigator.onLine) { toast('You need a connection to download'); return; }
@@ -740,6 +846,14 @@ $('dlStart').addEventListener('click', async () => {
     const area = await downloadArea({ name, bbox, layers, maxZ }, p => {
       setP(p.done / p.total * 100, `${p.done.toLocaleString()} / ${p.total.toLocaleString()} tiles · ${Math.round(p.bytes / 1048576)} MB${p.failed ? ` · ${p.failed} failed` : ''}`);
     }, dlAbort.signal);
+    if ($('dlWater').checked) {
+      setP(100, 'Downloading rivers and lakes…');
+      try {
+        const feats = await fetchWater(bbox, { max: 40000, signal: dlAbort.signal, onProgress: n => setP(100, `Rivers and lakes: ${n.toLocaleString()}`) });
+        await saveAreaWater(area.id, feats);
+        storedWater = await loadAllStoredWater(); refreshWater();
+      } catch (e) { if (e.name === 'AbortError') throw e; toast('Maps saved, but rivers and lakes failed: ' + e.message, 5000); }
+    }
     if ($('dlParcels').checked && intersectsCO(bbox)) {
       setP(100, 'Downloading parcel owners…');
       try {
@@ -760,10 +874,37 @@ $('dlStart').addEventListener('click', async () => {
   }
 });
 
+// ---------------- diagnostics ----------------
+function renderDiag() {
+  const names = { ...Object.fromEntries(Object.entries(LAYERS).map(([k, v]) => [k, v.name])), water: 'Rivers & lakes' };
+  const rows = Object.entries(tileStats);
+  $('diagList').innerHTML = rows.length ? '' : '<p class="muted small">No map tiles loaded yet.</p>';
+  for (const [id, s] of rows) {
+    const d = document.createElement('div');
+    const ago = s.lastErrTime ? `${Math.round((Date.now() - s.lastErrTime) / 60000)} min ago` : '';
+    d.innerHTML = `<span><b></b>${s.lastErr ? '<span class="err"></span>' : ''}</span><span>${s.ok} new · ${s.cached} saved · ${s.fail} failed</span>`;
+    d.querySelector('b').textContent = names[id] || id;
+    if (s.lastErr) d.querySelector('.err').textContent = `${s.lastErr} ${ago}`;
+    $('diagList').appendChild(d);
+  }
+}
+function reloadAllLayers() {
+  for (const id of ['topo', 'sat', 'naip', 'contours', 'roads', 'mvum', 'blm']) { const s = map.getSource(id); if (s && s.setTiles) s.setTiles([tileTemplate(id)]); }
+  viewWater.clear(); loadViewWater(); loadViewParcels();
+}
+$('reloadLayersBtn').addEventListener('click', () => { reloadAllLayers(); toast('Reloading map layers'); });
+$('clearCacheBtn').addEventListener('click', async () => {
+  await clearBrowseCache();
+  reloadAllLayers();
+  toast('Browsing cache cleared');
+});
+document.querySelectorAll('#handSeg button').forEach(b => b.addEventListener('click', () => { S.hand = b.dataset.hand; save(); applyHand(); }));
+
 // ---------------- menu / settings ----------------
 $('menuBtn').addEventListener('click', () => {
   $('setContacts').value = S.contacts; $('setName').value = S.name; $('setDecl').value = S.decl;
   $('setUnits').value = S.units; $('setWake').checked = S.wake;
+  renderDiag(); applyHand();
   $('setIcon').innerHTML = TYPES.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
   $('setIcon').value = typeById(S.defaultIcon).id;
   $('setColor').innerHTML = `<option value="">Icon's own color</option>` + COLORS.map(c => `<option value="${c.hex}">${c.name}</option>`).join('');
@@ -822,7 +963,7 @@ setupSlider({
 });
 
 // ---------------- network / startup ----------------
-window.addEventListener('online', () => { online = true; updateStatus(); loadViewParcels(); });
+window.addEventListener('online', () => { online = true; updateStatus(); reloadAllLayers(); });
 window.addEventListener('offline', () => { online = false; updateStatus(); });
 
 map.on('load', async () => {
@@ -832,8 +973,10 @@ map.on('load', async () => {
   storedParcels = await loadAllStoredParcels();
   refreshParcels();
   initUnits();
+  storedWater = await loadAllStoredWater(); refreshWater();
   if (S.nav && navTarget()) updateNav(); else S.nav = null;
   loadViewParcels();
+  loadViewWater();
 });
 
 startGPS();
