@@ -1,5 +1,5 @@
 // App shell cache. Map tiles are cached separately by js/tiles.js.
-const VERSION = 'elkmap-shell-v6';
+const VERSION = 'elkmap-shell-v7';
 const SHELL = [
   './', 'index.html', 'app.css', 'manifest.webmanifest',
   'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css', 'vendor/fflate.js',

@@ -26,17 +26,27 @@ export const LAYERS = {
   mvum:     { name: 'Forest Service roads', kind: 'export', url: 'apps.fs.usda.gov/arcx/rest/services/EDW/EDW_MVUM_01/MapServer/export',
               params: 'format=png32&transparent=true&dpi=192&layers=show:1,2&f=image', legacyParams: 'format=png32&transparent=true&dpi=96&layers=show:1,2&f=image',
               maxzoom: 17, dlMin: 10, dlMax: 17, avgKB: 15, attribution: 'USFS Motor Vehicle Use Map' },
+  // Fast cached services (V4). NAIP via Esri's public tile cache of the USDA imagery;
+  // 128 px tile size means each screen pixel gets a full-resolution image pixel.
+  naip2:    { name: 'Satellite HD (NAIP)', kind: 'xyz', url: 'naip.maptiles.arcgis.com/arcgis/rest/services/NAIP/MapServer/tile/{z}/{y}/{x}',
+              tileSize: 128, maxTileZ: 18, maxzoom: 18, dlMin: 14, dlMax: 18, avgKB: 19, attribution: 'USDA NAIP imagery via Esri' },
+  // Contour lines as vector data: razor sharp at every zoom, with elevation labels.
+  contour2: { name: 'Contours', kind: 'vector', url: 'basemaps.arcgis.com/arcgis/rest/services/World_Contours_v2/VectorTileServer/tile/{z}/{y}/{x}.pbf',
+              tileSize: 512, maxTileZ: 16, maxzoom: 17, dlMin: 11, dlMax: 17, avgKB: 25, attribution: 'Esri, USGS contours' },
   blm:      { name: 'Public land', kind: 'xyz', url: 'gis.blm.gov/arcgis/rest/services/lands/BLM_Natl_SMA_Cached_without_PriUnk/MapServer/tile/{z}/{y}/{x}', maxzoom: 14, dlMax: 14, avgKB: 6, attribution: 'BLM Surface Management Agency' },
   // Legacy (V1 downloads); kept so old areas can still be deleted cleanly.
   hybrid:   { name: 'Hybrid (old)', kind: 'xyz', url: `${USGS}/USGSImageryTopo/MapServer/tile/{z}/{y}/{x}`, maxzoom: 16, dlMax: 16, avgKB: 32, legacy: true },
 };
-const tileSizeOf = L => L.kind === 'export' ? 512 : 256;
-// Source maxzoom in MapLibre is in tile levels; a 512 tile at level z draws at display z+1.
-export const sourceMaxzoom = id => LAYERS[id].maxzoom - (tileSizeOf(LAYERS[id]) === 512 ? 1 : 0);
+const tileSizeOf = L => L.tileSize || (L.kind === 'export' ? 512 : 256);
+// Tile level = display zoom + shift (512 px tiles: -1, 128 px tiles: +1).
+const shiftOf = L => Math.round(Math.log2(256 / tileSizeOf(L)));
+export const sourceMaxzoom = id => LAYERS[id].maxTileZ ?? (LAYERS[id].maxzoom + shiftOf(LAYERS[id]));
 export const sourceTileSize = id => tileSizeOf(LAYERS[id]);
+export const GLYPHS = `elk://glyphs/{fontstack}/{range}`;
+const GLYPH_BASE = 'https://basemaps.arcgis.com/arcgis/rest/services/World_Contours_v2/VectorTileServer/resources/fonts';
 
 // What each download checkbox saves.
-export const DL_GROUPS = { topo: ['topo'], sat: ['sat', 'naip'], contours: ['contours'], roads: ['roads', 'mvum'], blm: ['blm'] };
+export const DL_GROUPS = { topo: ['topo'], sat: ['sat', 'naip2'], contours: ['contour2'], roads: ['roads', 'mvum'], blm: ['blm'] };
 
 const OFFLINE_CACHE = 'tiles-offline-v1';
 const BROWSE_CACHE = 'tiles-browse-v1';
@@ -68,21 +78,31 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 
 // Fetch one tile image with retries. Only real images count as success.
-async function fetchTile(url, signal, tries = 3) {
+// A per-try timeout keeps one slow server from tying up every download slot
+// (that is what stopped Topo from loading while slow layers were waiting).
+async function fetchTile(url, signal, tries = 2, timeoutMs = 10000) {
   let lastErr = '';
   for (let attempt = 0; attempt < tries; attempt++) {
+    const ac = new AbortController();
+    const onAbort = () => ac.abort();
+    signal && signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
-      const res = await fetch(url, { signal, mode: 'cors' });
+      const res = await fetch(url, { signal: ac.signal, mode: 'cors' });
       const type = res.headers.get('content-type') || '';
-      if (res.ok && type.startsWith('image/')) return { res };
+      const good = type.startsWith('image/') || type.includes('octet-stream') || type.includes('protobuf') || url.endsWith('.pbf');
+      if (res.ok && good) { const buf = await res.arrayBuffer(); return { res: new Response(buf, { headers: { 'content-type': type } }), buf }; }
       if (res.status === 404) return { missing: true };
       lastErr = `HTTP ${res.status} ${type.split(';')[0]}`;
       if (res.ok && type.includes('json')) {
         try { const j = await res.json(); if (j.error) lastErr = `Server: ${j.error.message || j.error.code}`; } catch { }
       }
     } catch (e) {
-      if (e && e.name === 'AbortError') throw e;
-      lastErr = (e && e.message) || 'network error';
+      if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      lastErr = e && e.name === 'AbortError' ? `timed out after ${timeoutMs / 1000}s` : ((e && e.message) || 'network error');
+    } finally {
+      clearTimeout(timer);
+      signal && signal.removeEventListener('abort', onAbort);
     }
     if (!navigator.onLine) break;
     if (attempt < tries - 1) await sleep(600 * (attempt + 1) + Math.random() * 300, signal);
@@ -92,7 +112,9 @@ async function fetchTile(url, signal, tries = 3) {
 
 export function registerProtocol(maplibregl, { onNetworkState, onLayerFailed } = {}) {
   maplibregl.addProtocol(PROTO, async (params, abortController) => {
-    const [layer, z, x, y] = params.url.slice(PROTO.length + 3).split('/');
+    const path = params.url.slice(PROTO.length + 3);
+    if (path.startsWith('glyphs/')) return loadGlyphs(path, abortController.signal);
+    const [layer, z, x, y] = path.split('/');
     const url = tileUrl(layer, { z: +z, x: +x, y: +y });
     const s = stat(layer);
     try {
@@ -107,15 +129,26 @@ export function registerProtocol(maplibregl, { onNetworkState, onLayerFailed } =
       caches.open(BROWSE_CACHE).then(c => c.put(url, copy)).then(() => {
         if (++browseWrites % 200 === 0) trimBrowseCache();
       }).catch(() => {});
-      return { data: await r.res.arrayBuffer() };
+      return { data: r.buf.slice(0) };
     }
     if (!r.missing) {
       s.fail++; s.lastErr = r.error; s.lastErrTime = Date.now();
       if (!navigator.onLine) onNetworkState && onNetworkState(false);
       else onLayerFailed && onLayerFailed(layer);
     }
-    return { data: EMPTY_PNG };
+    return { data: LAYERS[layer] && LAYERS[layer].kind === 'vector' ? new ArrayBuffer(0) : EMPTY_PNG.slice(0) };
   });
+}
+
+// Label fonts for contour numbers: fetched once, kept with the offline maps.
+async function loadGlyphs(path, signal) {
+  const [, stack, range] = path.split('/');
+  const url = `${GLYPH_BASE}/${encodeURIComponent(decodeURIComponent(stack.split(',')[0]))}/${range}.pbf`;
+  try { const hit = await caches.match(url, { cacheName: OFFLINE_CACHE }); if (hit) return { data: await hit.arrayBuffer() }; } catch { }
+  const r = await fetchTile(url, signal, 2);
+  if (!r.res) throw new Error('glyphs unavailable');
+  caches.open(OFFLINE_CACHE).then(c => c.put(url, r.res)).catch(() => {});
+  return { data: r.buf.slice(0) };
 }
 
 // ---------- tile math ----------
@@ -133,10 +166,11 @@ export function tilesForBBox(bbox, layer, maxZ, ver = 3) {
   const L = LAYERS[layer];
   const zMaxDisp = Math.min(maxZ, ver === 1 ? L.maxzoom : (L.dlMax ?? L.maxzoom));
   const zMinDisp = Math.max(MIN_DL_ZOOM, ver === 1 ? 0 : (L.dlMin ?? 0));
-  const shift = ver >= 3 && tileSizeOf(L) === 512 ? 1 : 0;
+  const shift = ver >= 3 ? shiftOf(L) : 0;
   const out = [];
   for (let zd = zMinDisp; zd <= zMaxDisp; zd++) {
-    const z = zd - shift;
+    const z = zd + shift;
+    if (L.maxTileZ != null && z > L.maxTileZ) continue;
     const x0 = lon2x(w, z), x1 = lon2x(e, z), y0 = lat2y(n, z), y1 = lat2y(s, z);
     for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) out.push({ z, x, y });
   }
@@ -179,10 +213,9 @@ export async function downloadArea({ name, bbox, layers, maxZ }, onProgress, sig
       let ok = !!(await cache.match(url));
       if (!ok) {
         try {
-          const r = await fetchTile(url, signal, 4);
+          const r = await fetchTile(url, signal, 4, 25000);
           if (r.res) {
-            const buf = await r.res.clone().arrayBuffer();
-            bytes += buf.byteLength;
+            bytes += r.buf.byteLength;
             await cache.put(url, r.res);
             ok = true;
           } else if (r.missing) ok = true;
@@ -195,7 +228,7 @@ export async function downloadArea({ name, bbox, layers, maxZ }, onProgress, sig
   };
   await Promise.all(Array.from({ length: 4 }, worker));
   if (signal && signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-  const area = { v: 3, id: uid(), name: name || 'Area', bbox, layers, maxZ, tiles: total, failed, bytes, created: Date.now() };
+  const area = { v: 4, id: uid(), name: name || 'Area', bbox, layers, maxZ, tiles: total, failed, bytes, created: Date.now() };
   await db.put('areas', area);
   return area;
 }

@@ -1,6 +1,6 @@
 import { db, uid } from './db.js';
 import * as G from './geo.js';
-import { LAYERS, DL_GROUPS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist, sourceMaxzoom, sourceTileSize, tileStats, clearBrowseCache } from './tiles.js';
+import { LAYERS, DL_GROUPS, GLYPHS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist, sourceMaxzoom, sourceTileSize, tileStats, clearBrowseCache } from './tiles.js';
 import { fetchWater, saveAreaWater, loadAllStoredWater, waterLabels } from './water.js';
 import { fetchParcels, saveAreaParcels, loadAllStoredParcels, intersectsCO } from './parcels.js';
 import { TYPES, typeById, parseFile, dedupe, toGPX } from './importers.js';
@@ -67,12 +67,33 @@ const rasterSource = id => ({
 });
 const emptyFC = () => ({ type: 'FeatureCollection', features: [] });
 
+// Contour lines (vector): index lines heavier with elevation labels. Filters follow
+// the data's own Index fields, which pick the right interval for each zoom.
+const CT_BANDS = [
+  { min: 11, max: 12, main: ['all', ['==', 'Index3', 1], ['==', 'Index5', 1]], minor: ['all', ['==', 'Index3', 1], ['==', 'Index5', 0]] },
+  { min: 12, max: 14, main: ['all', ['==', 'Index2', 1], ['==', 'Index4', 1]], minor: ['all', ['==', 'Index2', 1], ['==', 'Index4', 0]] },
+  { min: 14, max: 16, main: ['all', ['==', 'Index1', 1], ['==', 'Index3', 1]], minor: ['all', ['==', 'Index1', 1], ['==', 'Index3', 0]] },
+  { min: 16, max: 24, main: ['==', 'Index2', 1], minor: ['==', 'Index2', 0] },
+];
+const CONTOUR_LAYERS = CT_BANDS.flatMap((b, i) => [
+  { id: `ct-minor-${i}`, type: 'line', source: 'contour2', 'source-layer': 'Contour', filter: b.minor, minzoom: b.min, maxzoom: b.max,
+    layout: { visibility: 'none', 'line-join': 'round' }, paint: { 'line-color': '#9C6B3C', 'line-opacity': 0.75, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 0.5, 16, 1, 18, 1.4] } },
+  { id: `ct-main-${i}`, type: 'line', source: 'contour2', 'source-layer': 'Contour', filter: b.main, minzoom: b.min, maxzoom: b.max,
+    layout: { visibility: 'none', 'line-join': 'round' }, paint: { 'line-color': '#7A4B1E', 'line-opacity': 0.95, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 1.8, 18, 2.4] } },
+  { id: `ct-label-${i}`, type: 'symbol', source: 'contour2', 'source-layer': 'Contour', filter: b.main, minzoom: Math.max(b.min, 12), maxzoom: b.max,
+    layout: { visibility: 'none', 'symbol-placement': 'line', 'text-field': ['concat', ['to-string', ['get', 'Contour']], ' ', ['coalesce', ['get', 'Unit'], '']],
+      'text-font': ['Arial Italic'], 'text-size': 11, 'symbol-spacing': 350, 'text-max-angle': 30 },
+    paint: { 'text-color': '#6B3F14', 'text-halo-color': '#FFFFFF', 'text-halo-width': 1.4 } },
+]);
+
 const map = new maplibregl.Map({
   container: 'map',
   style: {
     version: 8,
+    glyphs: GLYPHS,
     sources: {
-      topo: rasterSource('topo'), sat: rasterSource('sat'), naip: rasterSource('naip'), contours: rasterSource('contours'),
+      topo: rasterSource('topo'), sat: rasterSource('sat'), naip2: rasterSource('naip2'),
+      contour2: { type: 'vector', tiles: [tileTemplate('contour2')], maxzoom: sourceMaxzoom('contour2'), attribution: LAYERS.contour2.attribution },
       roads: rasterSource('roads'), mvum: rasterSource('mvum'), blm: rasterSource('blm'),
       states: { type: 'geojson', data: 'data/states.geojson' },
       units: { type: 'geojson', data: emptyFC() },
@@ -87,8 +108,8 @@ const map = new maplibregl.Map({
       { id: 'bg', type: 'background', paint: { 'background-color': '#2B3229' } },
       { id: 'topo', type: 'raster', source: 'topo', layout: { visibility: 'none' } },
       { id: 'sat', type: 'raster', source: 'sat', layout: { visibility: 'none' } },
-      { id: 'naip', type: 'raster', source: 'naip', minzoom: 14, layout: { visibility: 'none' } },
-      { id: 'contours', type: 'raster', source: 'contours', minzoom: 11, layout: { visibility: 'none' } },
+      { id: 'naip', type: 'raster', source: 'naip2', minzoom: 14, layout: { visibility: 'none' } },
+      ...CONTOUR_LAYERS,
       { id: 'water-fill', type: 'fill', source: 'water', filter: ['!=', ['get', 'kind'], 'stream'], paint: { 'fill-color': '#2E8EE6', 'fill-opacity': 0.6, 'fill-outline-color': '#9ED4FF' } },
       { id: 'water-line', type: 'line', source: 'water', filter: ['all', ['==', ['get', 'kind'], 'stream'], ['==', ['get', 'seasonal'], 0]],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
@@ -152,8 +173,13 @@ function applyLayers() {
   vis('topo', !imagery); vis('sat', imagery); vis('naip', imagery);
   // Hybrid always gets contours. Topo gets the sharp contour overlay once zoomed in,
   // where the topo map's own lines start to blur.
-  vis('contours', S.base !== 'sat');
-  map.setLayerZoomRange('contours', S.base === 'topo' ? 13 : 11, 24);
+  const showCt = S.base !== 'sat';
+  const onImagery = S.base !== 'topo';
+  for (const l of CONTOUR_LAYERS) {
+    vis(l.id, showCt);
+    if (l.type === 'line') map.setPaintProperty(l.id, 'line-color', onImagery ? (l.id.includes('main') ? '#FFF1CC' : '#F2E3BD') : (l.id.includes('main') ? '#7A4B1E' : '#9C6B3C'));
+    else { map.setPaintProperty(l.id, 'text-color', onImagery ? '#FFF1CC' : '#6B3F14'); map.setPaintProperty(l.id, 'text-halo-color', onImagery ? '#1F1A12' : '#FFFFFF'); }
+  }
   for (const id of ['water-fill', 'water-line', 'water-line-seasonal']) vis(id, S.ovWater);
   vis('roads', S.ovRoads || S.base === 'hybrid');
   vis('mvum', S.ovMvum);
@@ -889,7 +915,7 @@ function renderDiag() {
   }
 }
 function reloadAllLayers() {
-  for (const id of ['topo', 'sat', 'naip', 'contours', 'roads', 'mvum', 'blm']) { const s = map.getSource(id); if (s && s.setTiles) s.setTiles([tileTemplate(id)]); }
+  for (const id of ['topo', 'sat', 'naip2', 'contour2', 'roads', 'mvum', 'blm']) { const s = map.getSource(id); if (s && s.setTiles) s.setTiles([tileTemplate(id)]); }
   viewWater.clear(); loadViewWater(); loadViewParcels();
 }
 $('reloadLayersBtn').addEventListener('click', () => { reloadAllLayers(); toast('Reloading map layers'); });
