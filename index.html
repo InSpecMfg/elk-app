@@ -30,7 +30,7 @@
 <!-- Position readout -->
 <button id="coordBar" class="coord-bar" aria-label="Current position, tap to change coordinate format">
   <span id="coordText">—</span>
-  <span class="coord-sub"><span id="altText">Alt —</span> · <span id="accText">±—</span> · <span id="headText">—</span></span>
+  <span class="coord-sub"><span id="altText">Alt —</span> · <span id="accText">±—</span> · <span id="headText">—</span><span id="unitText"></span></span>
 </button>
 
 <!-- Right-side map controls (thumb zone) -->
@@ -82,6 +82,8 @@
   <h2>Overlays</h2>
   <label class="row-toggle"><span><b>Public land (BLM SMA)</b><small>BLM, Forest Service, state land shading. Detail to zoom 14.</small></span><input type="checkbox" id="ovBlm"></label>
   <label class="row-toggle"><span><b>Colorado parcels &amp; owners</b><small>Free state data. Only counties that publish publicly. Zoom in to 13+.</small></span><input type="checkbox" id="ovParcels"></label>
+  <label class="row-toggle"><span><b>Hunt units (Colorado GMUs)</b><small>Saved on the phone after first load; works offline. Tap the map to see the unit.</small></span><input type="checkbox" id="ovUnits"></label>
+  <button class="btn small" id="unitsRefresh" style="margin:6px 0">Update hunt units</button>
   <label class="row-toggle"><span><b>Roads</b><small>Highways, county and 4WD roads. Always on in Hybrid.</small></span><input type="checkbox" id="ovRoads"></label>
   <label class="row-toggle"><span><b>Forest Service roads &amp; trails</b><small>Motor Vehicle Use Map: what's legal to drive. Zoom 10+.</small></span><input type="checkbox" id="ovMvum"></label>
   <label class="row-toggle"><span><b>State lines</b><small>Works offline everywhere</small></span><input type="checkbox" id="ovStates"></label>
@@ -95,7 +97,8 @@
   <div class="handle"></div>
   <div class="saved-pill">✓ Saved · <span id="markName">Waypoint</span></div>
   <p class="muted small" id="markMeta">—</p>
-  <p class="muted small">Pick an icon (optional):</p>
+  <p class="muted small">Color and icon (optional):</p>
+  <div class="color-row" id="markColors"></div>
   <div class="type-grid" id="typeGrid"></div>
   <input id="markNameInput" class="input" placeholder="Name (optional)" autocomplete="off">
   <div class="row2">
@@ -125,6 +128,7 @@
   <input id="wptName" class="input title-input" autocomplete="off">
   <p class="muted small" id="wptMeta">—</p>
   <p class="big-num" id="wptDist">—</p>
+  <div class="color-row" id="wptColors"></div>
   <div class="type-grid small-grid" id="wptTypeGrid"></div>
   <textarea id="wptNotes" class="input" rows="2" placeholder="Notes"></textarea>
   <button class="btn primary wide" id="wptGo">Go to this waypoint</button>
@@ -189,6 +193,7 @@
   <label class="field"><span>Your name for SOS messages</span><input id="setName" class="input" placeholder="Mike"></label>
   <label class="field"><span>Magnetic declination (° east is +). Western Colorado is about +8.</span><input id="setDecl" class="input" inputmode="decimal" value="8"></label>
   <label class="field"><span>Default icon when you tap Mark</span><select id="setIcon" class="input"></select></label>
+  <label class="field"><span>Default color when you tap Mark</span><select id="setColor" class="input"></select></label>
   <label class="field"><span>Units</span>
     <select id="setUnits" class="input"><option value="imperial">Miles / feet</option><option value="metric">km / m</option></select></label>
   <label class="row-toggle"><span><b>Keep screen on</b><small>While the app is open</small></span><input type="checkbox" id="setWake" checked></label>

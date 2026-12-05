@@ -95,7 +95,12 @@ h2{font-size:17px;margin:14px 0 8px}
 .type-grid button{min-height:72px;border-radius:14px;border:2px solid transparent;background:var(--panel2);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;font-size:12px;font-weight:600;padding:4px 2px;line-height:1.1;text-align:center}
 .type-grid button.on{border-color:var(--orange);background:#3A2A20}
 .small-grid button{min-height:64px}
+.color-row{display:flex;gap:8px;overflow-x:auto;padding:6px 2px 4px;scrollbar-width:none}
+.swatch{flex:none;width:40px;height:40px;border-radius:50%;border:2px solid rgba(255,255,255,.35);padding:0}
+.swatch.auto{background:conic-gradient(#FF6B1A 0 25%,#2B7FE0 0 50%,#2F9E44 0 75%,#FFD23F 0);color:#141713;font-size:11px;font-weight:800;text-shadow:0 0 2px #fff}
+.swatch.on{border:3px solid #fff;box-shadow:0 0 0 3px var(--orange)}
 .wpt-list li svg{flex:none}
+.unit-label{pointer-events:none;background:rgba(20,23,19,.78);color:#FFB3F0;border:1.5px solid #FF4FD8;border-radius:6px;padding:1px 6px;font:700 13px system-ui;white-space:nowrap}
 .tdot{width:14px;height:14px;border-radius:50%;border:2px solid #fff}
 
 .chips{display:flex;gap:6px;overflow-x:auto;padding:8px 0}

@@ -57,23 +57,42 @@ export const TYPES = [
 ];
 export const typeById = id => TYPES.find(t => t.id === id) || TYPES[0];
 
-// Badge SVG: round disc, white rim, glyph inside.
-export function badgeSVG(id, size = 28) {
-  const t = typeById(id);
-  const rim = t.color.toUpperCase() === '#FFFFFF' || t.color.toUpperCase() === '#F2F1EA' ? '#1B1F1A' : '#FFFFFF';
+// Colors a waypoint can be set to. null = the icon's own color.
+export const COLORS = [
+  { hex: '#FF6B1A', name: 'Orange' }, { hex: '#C8102E', name: 'Red' }, { hex: '#E83E8C', name: 'Pink' },
+  { hex: '#8E5BD9', name: 'Purple' }, { hex: '#2B7FE0', name: 'Blue' }, { hex: '#1FA7B8', name: 'Teal' },
+  { hex: '#2F9E44', name: 'Green' }, { hex: '#9BC53D', name: 'Lime' }, { hex: '#FFD23F', name: 'Yellow' },
+  { hex: '#9A5B26', name: 'Brown' }, { hex: '#1B1B1B', name: 'Black' }, { hex: '#F2F1EA', name: 'White' },
+];
+const isLight = hex => {
+  const n = parseInt(hex.slice(1), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.62;
+};
+const validColor = c => typeof c === 'string' && /^#[0-9A-Fa-f]{6}$/.test(c) ? c.toUpperCase() : null;
+export const imageId = (type, color) => { const c = validColor(color); return `wp-${typeById(type).id}${c ? '-' + c.slice(1) : ''}`; };
+
+// Badge SVG: round disc, rim, glyph inside. color overrides the icon's own color.
+export function badgeSVG(id, size = 28, color = null) {
+  const base = typeById(id);
+  const c = validColor(color);
+  const t = c ? { ...base, color: c, ink: isLight(c) ? '#1B1F1A' : '#FFFFFF' } : base;
+  const rim = isLight(t.color) ? '#1B1F1A' : '#FFFFFF';
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 32 32" aria-hidden="true">` +
     `<circle cx="16" cy="16" r="14.5" fill="${t.color}" stroke="${rim}" stroke-width="2.5"/>` +
     `<g transform="translate(4 4)" color="${t.ink}" fill="none" stroke="${t.ink}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${G[t.id] || G.pin}</g></svg>`;
 }
 
-// Load every badge into the map as an image (2x for sharpness).
+// Add one badge (icon + color) to the map as an image, 2x for sharpness.
+export async function ensureIcon(map, type, color) {
+  const id = imageId(type, color);
+  if (map.hasImage(id)) return id;
+  const img = new Image(64, 64);
+  img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(badgeSVG(type, 64, color));
+  try { await img.decode(); } catch { return id; }
+  if (!map.hasImage(id)) map.addImage(id, img, { pixelRatio: 2 });
+  return id;
+}
 export async function addIconsToMap(map) {
-  await Promise.all(TYPES.map(async t => {
-    const id = `wp-${t.id}`;
-    if (map.hasImage(id)) return;
-    const img = new Image(64, 64);
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(badgeSVG(t.id, 64));
-    try { await img.decode(); } catch { return; }
-    if (!map.hasImage(id)) map.addImage(id, img, { pixelRatio: 2 });
-  }));
+  await Promise.all(TYPES.map(t => ensureIcon(map, t.id, null)));
 }

@@ -3,7 +3,8 @@ import * as G from './geo.js';
 import { LAYERS, DL_GROUPS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist } from './tiles.js';
 import { fetchParcels, saveAreaParcels, loadAllStoredParcels, intersectsCO } from './parcels.js';
 import { TYPES, typeById, parseFile, dedupe, toGPX } from './importers.js';
-import { badgeSVG, addIconsToMap } from './icons.js';
+import { loadUnits, unitAt, labelPoints } from './units.js';
+import { badgeSVG, addIconsToMap, ensureIcon, imageId, COLORS } from './icons.js';
 import { sensors, startGPS, startCompass, compassNeedsPermission, trueHeading } from './sensors.js';
 import { buildMessage, providers, logPanic, setupSlider, panicCoords } from './panic.js';
 
@@ -13,7 +14,7 @@ const maplibregl = window.maplibregl;
 // ---------------- settings ----------------
 const DEFAULTS = {
   contacts: '', name: '', decl: 8, units: 'imperial', wake: true, coordFmt: 'dd',
-  defaultIcon: 'pin', base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true,
+  defaultIcon: 'pin', defaultColor: null, base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true, ovUnits: true,
   view: { center: [-107.4, 39.9], zoom: 9 }, nav: null,
 };
 const S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}'));
@@ -30,6 +31,7 @@ let lastMarkId = null;
 let wptOpenId = null;
 let dlAbort = null;
 let dlBBox = null;
+let unitsFC = null, unitLabels = [], unitMarkers = [], unitsLoading = false;
 
 function toast(msg, ms = 2600) {
   const t = $('toast');
@@ -54,6 +56,7 @@ const map = new maplibregl.Map({
       topo: rasterSource('topo'), sat: rasterSource('sat'), naip: rasterSource('naip'), contours: rasterSource('contours'),
       roads: rasterSource('roads'), mvum: rasterSource('mvum'), blm: rasterSource('blm'),
       states: { type: 'geojson', data: 'data/states.geojson' },
+      units: { type: 'geojson', data: emptyFC() },
       parcels: { type: 'geojson', data: emptyFC() },
       acc: { type: 'geojson', data: emptyFC() },
       navline: { type: 'geojson', data: emptyFC() },
@@ -69,6 +72,8 @@ const map = new maplibregl.Map({
       { id: 'blm', type: 'raster', source: 'blm', paint: { 'raster-opacity': 0.45 } },
       { id: 'roads', type: 'raster', source: 'roads', minzoom: 8, layout: { visibility: 'none' } },
       { id: 'mvum', type: 'raster', source: 'mvum', minzoom: 10, layout: { visibility: 'none' } },
+      { id: 'units-casing', type: 'line', source: 'units', minzoom: 6, paint: { 'line-color': '#000', 'line-opacity': 0.5, 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 2, 13, 5.5] } },
+      { id: 'units-line', type: 'line', source: 'units', minzoom: 6, paint: { 'line-color': '#FF4FD8', 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1, 13, 3] } },
       { id: 'states-casing', type: 'line', source: 'states', paint: { 'line-color': '#000', 'line-opacity': 0.55, 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 12, 6] } },
       { id: 'states', type: 'line', source: 'states', paint: { 'line-color': '#FFFFFF', 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 12, 2.5], 'line-dasharray': [4, 2] } },
       { id: 'parcel-fill', type: 'fill', source: 'parcels', minzoom: 11, paint: { 'fill-color': '#FFFFFF', 'fill-opacity': 0.04 } },
@@ -104,13 +109,14 @@ function applyLayers() {
   vis('roads', S.ovRoads || S.base === 'hybrid');
   vis('mvum', S.ovMvum);
   vis('states', S.ovStates); vis('states-casing', S.ovStates);
+  vis('units-line', S.ovUnits); vis('units-casing', S.ovUnits);
   map.setLayoutProperty('blm', 'visibility', S.ovBlm ? 'visible' : 'none');
   map.setPaintProperty('blm', 'raster-opacity', S.ovOpacity / 100);
   for (const id of ['parcel-fill', 'parcel-line']) map.setLayoutProperty(id, 'visibility', S.ovParcels ? 'visible' : 'none');
   map.setLayoutProperty('wpts', 'visibility', S.ovWpts ? 'visible' : 'none');
   document.querySelectorAll('#baseSeg button').forEach(b => b.classList.toggle('on', b.dataset.base === S.base));
   $('ovRoads').checked = S.ovRoads || S.base === 'hybrid'; $('ovRoads').disabled = S.base === 'hybrid';
-  $('ovMvum').checked = S.ovMvum; $('ovStates').checked = S.ovStates;
+  $('ovMvum').checked = S.ovMvum; $('ovStates').checked = S.ovStates; $('ovUnits').checked = S.ovUnits;
   $('ovBlm').checked = S.ovBlm; $('ovParcels').checked = S.ovParcels; $('ovWpts').checked = S.ovWpts; $('ovOpacity').value = S.ovOpacity;
   updateLabels();
 }
@@ -119,11 +125,45 @@ function applyLayers() {
 function wptFC() {
   return { type: 'FeatureCollection', features: waypoints.map(p => ({
     type: 'Feature', geometry: { type: 'Point', coordinates: [p.lon, p.lat] },
-    properties: { id: p.id, icon: `wp-${typeById(p.type).id}` },
+    properties: { id: p.id, icon: imageId(p.type, p.color) },
   })) };
 }
 let labelMarkers = [];
+function updateUnitLabels() {
+  for (const m of unitMarkers) m.remove();
+  unitMarkers = [];
+  const z = map.getZoom();
+  if (!S.ovUnits || !unitLabels.length || z < 7) return;
+  const b = map.getBounds();
+  let n = 0;
+  for (const u of unitLabels) {
+    if (n >= 60) break;
+    if (!b.contains([u.lon, u.lat])) continue;
+    if (z < 8.5 && u.size < 0.02) continue; // skip tiny units when zoomed out
+    const el = document.createElement('div');
+    el.className = 'unit-label';
+    el.textContent = `${u.props.label} ${u.props.unit}`;
+    unitMarkers.push(new maplibregl.Marker({ element: el }).setLngLat([u.lon, u.lat]).addTo(map));
+    n++;
+  }
+}
+async function initUnits(force = false) {
+  if (unitsLoading) return;
+  unitsLoading = true;
+  try {
+    const r = await loadUnits({ force });
+    unitsFC = r.fc;
+    unitLabels = labelPoints(unitsFC);
+    map.getSource('units').setData(unitsFC);
+    updateUnitLabels(); updateCoordBar();
+    if (force) toast(`Hunt units updated (${unitsFC.features.length})`);
+  } catch (e) {
+    if (S.ovUnits) toast('Hunt units need a connection the first time');
+  } finally { unitsLoading = false; }
+}
+
 function updateLabels() {
+  updateUnitLabels();
   for (const m of labelMarkers) m.remove();
   labelMarkers = [];
   if (!S.ovWpts || map.getZoom() < 12.5) return;
@@ -139,7 +179,10 @@ function updateLabels() {
     n++;
   }
 }
-function refreshWaypoints() {
+async function refreshWaypoints() {
+  const combos = new Map();
+  for (const p of waypoints) combos.set(imageId(p.type, p.color), p);
+  await Promise.all([...combos.values()].map(p => ensureIcon(map, p.type, p.color)));
   const src = map.getSource('wpts');
   if (src) src.setData(wptFC());
   updateLabels();
@@ -226,6 +269,8 @@ function updateCoordBar() {
   $('accText').textContent = f ? `±${Math.round(f.acc)} m` : '±—';
   const h = trueHeading(S.decl);
   $('headText').textContent = h == null ? 'No compass' : `${Math.round(h)}° ${G.cardinal(h)}`;
+  const u = f && unitsFC ? unitAt(unitsFC, f.lon, f.lat) : null;
+  $('unitText').textContent = u ? ` · ${u.label} ${u.unit}` : '';
 }
 
 let lastBearingSet = 0;
@@ -335,18 +380,20 @@ $('ovParcels').addEventListener('change', e => {
 });
 $('ovRoads').addEventListener('change', e => { S.ovRoads = e.target.checked; save(); applyLayers(); });
 $('ovMvum').addEventListener('change', e => { S.ovMvum = e.target.checked; save(); applyLayers(); if (S.ovMvum && map.getZoom() < 10) toast('Zoom in to see Forest Service roads'); });
+$('ovUnits').addEventListener('change', e => { S.ovUnits = e.target.checked; save(); applyLayers(); if (S.ovUnits && !unitsFC) initUnits(); });
+$('unitsRefresh').addEventListener('click', () => initUnits(true));
 $('ovStates').addEventListener('change', e => { S.ovStates = e.target.checked; save(); applyLayers(); });
 $('ovWpts').addEventListener('change', e => { S.ovWpts = e.target.checked; save(); applyLayers(); });
 $('ovOpacity').addEventListener('input', e => { S.ovOpacity = +e.target.value; save(); applyLayers(); });
 $('openDownloadBtn').addEventListener('click', openDownload);
 
 // ---------------- type grids ----------------
-function buildTypeGrid(container, selected, onPick) {
+function buildTypeGrid(container, selected, color, onPick) {
   container.innerHTML = '';
   for (const t of TYPES) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.innerHTML = `${badgeSVG(t.id, 34)}<span>${t.name}</span>`;
+    b.innerHTML = `${badgeSVG(t.id, 34, color)}<span>${t.name}</span>`;
     b.classList.toggle('on', t.id === selected);
     b.addEventListener('click', () => {
       container.querySelectorAll('button').forEach(x => x.classList.remove('on'));
@@ -356,11 +403,45 @@ function buildTypeGrid(container, selected, onPick) {
   }
 }
 
+function buildColorRow(container, selected, onPick) {
+  container.innerHTML = '';
+  const opts = [{ hex: null, name: "Icon's own color" }, ...COLORS];
+  for (const c of opts) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'swatch' + (c.hex ? '' : ' auto');
+    b.setAttribute('aria-label', c.name);
+    if (c.hex) b.style.background = c.hex; else b.textContent = 'Auto';
+    b.classList.toggle('on', (selected || null) === c.hex);
+    b.addEventListener('click', () => {
+      container.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+      b.classList.add('on'); onPick(c.hex);
+    });
+    container.appendChild(b);
+  }
+}
+
+// Icon + color picker bound to one waypoint.
+function buildPicker(colorEl, gridEl, getWpt, afterChange) {
+  const w0 = getWpt(); if (!w0) return;
+  const grid = () => buildTypeGrid(gridEl, w0.type, w0.color, async id => {
+    const w = getWpt(); if (!w) return;
+    w.type = id; afterChange && afterChange(w, 'type');
+    await putWaypoint(w);
+  });
+  buildColorRow(colorEl, w0.color, async hex => {
+    const w = getWpt(); if (!w) return;
+    w.color = hex; grid();
+    await putWaypoint(w);
+  });
+  grid();
+}
+
 // ---------------- mark ----------------
 async function markAt(lat, lon, ele, note) {
   const n = waypoints.length + 1;
   const type = typeById(S.defaultIcon).id;
-  const p = { id: uid(), name: type === 'pin' ? `WP ${n}` : `${typeById(type).name} ${n}`, type, lat, lon, ele: ele ?? null, notes: note || '', created: Date.now(), source: 'mark' };
+  const p = { id: uid(), name: type === 'pin' ? `WP ${n}` : `${typeById(type).name} ${n}`, type, color: S.defaultColor || null, lat, lon, ele: ele ?? null, notes: note || '', created: Date.now(), source: 'mark' };
   await putWaypoint(p);
   lastMarkId = p.id;
   if (navigator.vibrate) navigator.vibrate(40);
@@ -368,12 +449,10 @@ async function markAt(lat, lon, ele, note) {
   $('markNameInput').value = '';
   const time = new Date(p.created).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   $('markMeta').textContent = `${G.fmtElev(p.ele, S.units)} · ${G.fmtDD(lat, lon)} · ${time}${note ? ' · ' + note : ''}`;
-  buildTypeGrid($('typeGrid'), type, async id => {
-    const w = waypoints.find(x => x.id === lastMarkId); if (!w) return;
+  buildPicker($('markColors'), $('typeGrid'), () => waypoints.find(x => x.id === lastMarkId), (w, what) => {
+    if (what !== 'type') return;
     const auto = /^WP \d+$/.test(w.name) || TYPES.some(t => w.name === `${t.name} ${n}`);
-    w.type = id;
-    if (auto) { w.name = id === 'pin' ? `WP ${n}` : `${typeById(id).name} ${n}`; $('markName').textContent = w.name; }
-    await putWaypoint(w);
+    if (auto) { w.name = w.type === 'pin' ? `WP ${n}` : `${typeById(w.type).name} ${n}`; $('markName').textContent = w.name; }
   });
   openSheet('sheetMark', { backdrop: false });
 }
@@ -426,7 +505,7 @@ function renderList() {
   for (const { p, d } of rows.slice(0, 300)) {
     const li = document.createElement('li');
     const brg = G.bearingDeg(rlat, rlon, p.lat, p.lon);
-    li.innerHTML = `${badgeSVG(p.type, 30)}<span class="grow"><b></b><small>${typeById(p.type).name}</small></span><span class="dist">${G.fmtDistance(d, S.units)} ${G.cardinal(brg)}</span>`;
+    li.innerHTML = `${badgeSVG(p.type, 30, p.color)}<span class="grow"><b></b><small>${typeById(p.type).name}</small></span><span class="dist">${G.fmtDistance(d, S.units)} ${G.cardinal(brg)}</span>`;
     li.querySelector('b').textContent = p.name;
     li.addEventListener('click', () => openWpt(p.id));
     ul.appendChild(li);
@@ -450,7 +529,7 @@ function openWpt(id) {
   const d = G.distanceM(rlat, rlon, p.lat, p.lon);
   $('wptDist').textContent = `${G.fmtDistance(d, S.units)} · ${Math.round(G.bearingDeg(rlat, rlon, p.lat, p.lon))}° ${G.cardinal(G.bearingDeg(rlat, rlon, p.lat, p.lon))}`;
   $('wptMeta').textContent = `${G.fmtCoord(p.lat, p.lon, S.coordFmt)} · ${G.fmtElev(p.ele, S.units)} · ${new Date(p.created).toLocaleDateString()}`;
-  buildTypeGrid($('wptTypeGrid'), p.type, async t => { p.type = t; await putWaypoint(p); });
+  buildPicker($('wptColors'), $('wptTypeGrid'), () => waypoints.find(w => w.id === id));
   $('wptDelete').textContent = 'Delete';
   openSheet('sheetWpt');
 }
@@ -469,11 +548,16 @@ $('wptDelete').addEventListener('click', async e => {
 });
 map.on('click', 'wpts', e => { const f = e.features && e.features[0]; if (f) openWpt(f.properties.id); });
 map.on('click', e => {
-  if (!S.ovParcels) return;
   const hitW = map.queryRenderedFeatures(e.point, { layers: ['wpts'] });
   if (hitW.length) return;
-  const hit = map.queryRenderedFeatures(e.point, { layers: ['parcel-fill'] });
-  if (hit.length) parcelPopup(hit[0], e.lngLat);
+  if (S.ovParcels) {
+    const hit = map.queryRenderedFeatures(e.point, { layers: ['parcel-fill'] });
+    if (hit.length) { parcelPopup(hit[0], e.lngLat); return; }
+  }
+  if (S.ovUnits && unitsFC) {
+    const u = unitAt(unitsFC, e.lngLat.lng, e.lngLat.lat);
+    if (u) toast(`${u.label} ${u.unit}${u.elkDau ? ` · Elk DAU ${u.elkDau}` : ''}${u.county ? ` · ${u.county}` : ''}`);
+  }
 });
 
 // ---------------- sharing ----------------
@@ -682,6 +766,8 @@ $('menuBtn').addEventListener('click', () => {
   $('setUnits').value = S.units; $('setWake').checked = S.wake;
   $('setIcon').innerHTML = TYPES.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
   $('setIcon').value = typeById(S.defaultIcon).id;
+  $('setColor').innerHTML = `<option value="">Icon's own color</option>` + COLORS.map(c => `<option value="${c.hex}">${c.name}</option>`).join('');
+  $('setColor').value = S.defaultColor || '';
   $('compassPermBtn').textContent = sensors.magHeading != null ? 'Compass working ✓' : 'Enable compass';
   openSheet('sheetMenu');
 });
@@ -689,6 +775,7 @@ $('setContacts').addEventListener('change', e => { S.contacts = e.target.value; 
 $('setName').addEventListener('change', e => { S.name = e.target.value.trim(); save(); });
 $('setDecl').addEventListener('change', e => { const v = parseFloat(e.target.value); S.decl = isFinite(v) ? v : 0; save(); updateCoordBar(); });
 $('setUnits').addEventListener('change', e => { S.units = e.target.value; save(); toast('Units change fully after reopening the app'); updateCoordBar(); updateNav(); });
+$('setColor').addEventListener('change', e => { S.defaultColor = e.target.value || null; save(); });
 $('setIcon').addEventListener('change', e => { S.defaultIcon = e.target.value; save(); toast(`New waypoints start as ${typeById(S.defaultIcon).name}`); });
 $('setWake').addEventListener('change', e => { S.wake = e.target.checked; save(); keepAwake(); });
 $('compassPermBtn').addEventListener('click', async () => {
@@ -744,6 +831,7 @@ map.on('load', async () => {
   await loadWaypoints();
   storedParcels = await loadAllStoredParcels();
   refreshParcels();
+  initUnits();
   if (S.nav && navTarget()) updateNav(); else S.nav = null;
   loadViewParcels();
 });
