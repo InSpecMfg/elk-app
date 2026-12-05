@@ -12,6 +12,8 @@ No build step: plain HTML, CSS and JavaScript, with MapLibre GL and fflate kept 
 - **Rivers and lakes:** USGS NHD streams, rivers and lakes drawn sharp, with names; downloadable for offline.
 - **One-handed use:** every control sits in the bottom of the screen within thumb reach, including the map buttons, sheets and SOS. There's a left/right-handed switch in Menu.
 - **Sharp maps:** imagery, contours and roads load at 2x resolution for phone screens. Failed tiles retry and reload on their own, and Menu → Map layer status shows per-layer results.
+- **Tracks:** record, pause and stop tracks with names. Stats include distance, climb and descent, total and moving time, average speed, and high and low points. Tracks can be shown, hidden or shared as GPX.
+- **Grid search:** records like a track but paints a swath on the map (default 30 yd, adjustable) so you can see where you've looked and what you've missed. It also shows the area covered.
 - **State lines:** US Census boundaries, built into the app so they work offline everywhere.
 - **Public land overlay:** BLM Surface Management Agency layer (BLM, USFS, state, etc.). It has detail to zoom 14.
 - **Colorado parcels and owners:** free Colorado OIT public parcel composite. It only covers counties that share their parcels publicly. Tap a parcel to see owner, mailing address, acres and parcel ID.

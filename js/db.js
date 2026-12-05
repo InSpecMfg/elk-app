@@ -1,6 +1,6 @@
 // Small IndexedDB wrapper. Stores: waypoints, areas, parcels (per area), kv.
 const DB_NAME = 'elkmap';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 let dbp = null;
 
 function open() {
@@ -13,6 +13,7 @@ function open() {
       if (!db.objectStoreNames.contains('areas')) db.createObjectStore('areas', { keyPath: 'id' });
       if (!db.objectStoreNames.contains('parcels')) db.createObjectStore('parcels', { keyPath: 'areaId' });
       if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      if (!db.objectStoreNames.contains('tracks')) db.createObjectStore('tracks', { keyPath: 'id' });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);

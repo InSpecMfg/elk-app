@@ -5,6 +5,7 @@ import { fetchWater, saveAreaWater, loadAllStoredWater, waterLabels } from './wa
 import { fetchParcels, saveAreaParcels, loadAllStoredParcels, intersectsCO } from './parcels.js';
 import { TYPES, typeById, parseFile, dedupe, toGPX } from './importers.js';
 import { loadUnits, unitAt, labelPoints, labelPoint } from './units.js';
+import * as T from './tracks.js';
 import { badgeSVG, addIconsToMap, ensureIcon, imageId, COLORS } from './icons.js';
 import { sensors, startGPS, startCompass, compassNeedsPermission, trueHeading } from './sensors.js';
 import { buildMessage, providers, logPanic, setupSlider, panicCoords } from './panic.js';
@@ -15,7 +16,7 @@ const maplibregl = window.maplibregl;
 // ---------------- settings ----------------
 const DEFAULTS = {
   contacts: '', name: '', decl: 8, units: 'imperial', wake: true, coordFmt: 'dd',
-  defaultIcon: 'pin', defaultColor: null, base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true, ovUnits: true, ovWater: true, hand: 'right', cacheVer: 0,
+  defaultIcon: 'pin', defaultColor: null, base: 'hybrid', ovBlm: true, ovParcels: false, ovWpts: true, ovOpacity: 45, ovRoads: true, ovMvum: false, ovStates: true, ovUnits: true, ovWater: true, hand: 'right', cacheVer: 0, searchWidthYd: 30, rec: null,
   view: { center: [-107.4, 39.9], zoom: 9 }, nav: null,
 };
 const S = Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem('settings') || '{}'));
@@ -98,6 +99,8 @@ const map = new maplibregl.Map({
       states: { type: 'geojson', data: 'data/states.geojson' },
       units: { type: 'geojson', data: emptyFC() },
       water: { type: 'geojson', data: emptyFC(), attribution: 'USGS NHD' },
+      tracks: { type: 'geojson', data: emptyFC() },
+      searchdots: { type: 'geojson', data: emptyFC() },
       parcels: { type: 'geojson', data: emptyFC() },
       acc: { type: 'geojson', data: emptyFC() },
       navline: { type: 'geojson', data: emptyFC() },
@@ -121,6 +124,17 @@ const map = new maplibregl.Map({
       { id: 'mvum', type: 'raster', source: 'mvum', minzoom: 10, layout: { visibility: 'none' } },
       { id: 'units-casing', type: 'line', source: 'units', minzoom: 6, paint: { 'line-color': '#000', 'line-opacity': 0.5, 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 2, 13, 5.5] } },
       { id: 'units-line', type: 'line', source: 'units', minzoom: 6, paint: { 'line-color': '#FF4FD8', 'line-width': ['interpolate', ['linear'], ['zoom'], 6, 1, 13, 3] } },
+      { id: 'search-swath', type: 'heatmap', source: 'searchdots',
+        paint: {
+          'heatmap-radius': ['interpolate', ['exponential', 2], ['zoom'], 0, ['get', 'r0'], 24, ['get', 'r24']],
+          'heatmap-weight': 1, 'heatmap-intensity': 1, 'heatmap-opacity': 0.45,
+          'heatmap-color': ['interpolate', ['linear'], ['heatmap-density'], 0, 'rgba(61,220,132,0)', 0.04, 'rgba(61,220,132,1)', 1, 'rgba(61,220,132,1)'] } },
+      { id: 'search-center', type: 'line', source: 'tracks', filter: ['==', ['get', 'kind'], 'search'],
+        paint: { 'line-color': '#FFFFFF', 'line-opacity': 0.7, 'line-width': 1, 'line-dasharray': [2, 2] } },
+      { id: 'track-casing', type: 'line', source: 'tracks', filter: ['==', ['get', 'kind'], 'track'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#000', 'line-opacity': 0.5, 'line-width': 6 } },
+      { id: 'track-line', type: 'line', source: 'tracks', filter: ['==', ['get', 'kind'], 'track'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': ['get', 'color'], 'line-width': 3.5 } },
       { id: 'states-casing', type: 'line', source: 'states', paint: { 'line-color': '#000', 'line-opacity': 0.55, 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 2.5, 12, 6] } },
       { id: 'states', type: 'line', source: 'states', paint: { 'line-color': '#FFFFFF', 'line-width': ['interpolate', ['linear'], ['zoom'], 4, 1, 12, 2.5], 'line-dasharray': [4, 2] } },
       { id: 'parcel-fill', type: 'fill', source: 'parcels', minzoom: 11, paint: { 'fill-color': '#FFFFFF', 'fill-opacity': 0.04 } },
@@ -146,6 +160,8 @@ function placeControls() {
   try { map.removeControl(scaleCtl); map.removeControl(attribCtl); } catch { }
   map.addControl(attribCtl, 'top-right');
   map.addControl(scaleCtl, 'top-right');
+  const ac = attribCtl._container;
+  if (ac && !ac._toggleBound) { ac._toggleBound = true; ac.addEventListener('click', () => ac.classList.toggle('user-open')); }
   // Start the credits collapsed (an "i" button) so they don't cover the map.
   const c = attribCtl._container;
   if (c) { c.classList.remove('maplibregl-compact-show'); c.removeAttribute('open'); }
@@ -359,6 +375,7 @@ function followCamera(animate = true) {
 
 sensors.on(kind => {
   if (kind === 'fix') {
+    recordFix(sensors.fix);
     const f = sensors.fix;
     meMarker.setLngLat([f.lon, f.lat]);
     if (!meAdded) { meMarker.addTo(map); meAdded = true; }
@@ -476,7 +493,7 @@ $('coordBar').addEventListener('click', () => {
 });
 
 // ---------------- sheets ----------------
-const SHEETS = ['sheetLayers', 'sheetMark', 'sheetPoints', 'sheetWpt', 'sheetDownload', 'sheetMenu'];
+const SHEETS = ['sheetLayers', 'sheetMark', 'sheetPoints', 'sheetWpt', 'sheetDownload', 'sheetMenu', 'sheetRec', 'sheetTrack'];
 function openSheet(id, { backdrop = true } = {}) {
   for (const s of SHEETS) $(s).classList.toggle('hidden', s !== id);
   $('backdrop').classList.toggle('hidden', !backdrop);
@@ -954,9 +971,9 @@ $('compassPermBtn').addEventListener('click', async () => {
 let wakeLock = null;
 async function keepAwake() {
   try {
-    if (S.wake && 'wakeLock' in navigator && document.visibilityState === 'visible') {
+    if ((S.wake || S.rec) && 'wakeLock' in navigator && document.visibilityState === 'visible') {
       if (!wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); }
-    } else if (!S.wake && wakeLock) { await wakeLock.release(); wakeLock = null; }
+    } else if (!S.wake && !S.rec && wakeLock) { await wakeLock.release(); wakeLock = null; }
   } catch { }
 }
 document.addEventListener('visibilitychange', keepAwake);
@@ -988,6 +1005,209 @@ setupSlider({
   },
 });
 
+// ---------------- tracks & grid search ----------------
+let tracks = [];
+let recTrack = null, recDirty = 0, recLastSave = 0, trackRedrawTimer = null, trkOpenId = null;
+const isMetric = () => S.units === 'metric';
+function fmtDur(sec) {
+  sec = Math.max(0, Math.round(sec || 0));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+function fmtArea(m2) {
+  if (m2 == null) return '—';
+  return isMetric() ? `${(m2 / 10000).toFixed(m2 < 100000 ? 2 : 1)} ha` : `${(m2 / 4046.86).toFixed(m2 < 40468 ? 2 : 1)} ac`;
+}
+function fmtSpeed(mps) {
+  if (mps == null) return '—';
+  return isMetric() ? `${(mps * 3.6).toFixed(1)} km/h` : `${(mps * 2.23694).toFixed(1)} mph`;
+}
+function refreshTracks() {
+  const f = T.trackFeatures(tracks);
+  const src = map.getSource('tracks'), dots = map.getSource('searchdots');
+  if (src) src.setData(f.lines);
+  if (dots) dots.setData(f.dots);
+}
+function scheduleTrackRedraw() {
+  if (trackRedrawTimer) return;
+  trackRedrawTimer = setTimeout(() => { trackRedrawTimer = null; refreshTracks(); }, 1500);
+}
+async function persistRec(force = false) {
+  if (!recTrack) return;
+  if (force || recDirty >= 10 || Date.now() - recLastSave > 15000) {
+    recDirty = 0; recLastSave = Date.now();
+    await T.saveTrack(recTrack);
+  }
+}
+function recordFix(f) {
+  if (!recTrack || !S.rec || S.rec.paused || !f) return;
+  const seg = recTrack.segments[recTrack.segments.length - 1];
+  if (!T.acceptFix(recTrack, f, seg[seg.length - 1])) return;
+  seg.push([+f.lon.toFixed(6), +f.lat.toFixed(6), f.alt != null ? Math.round(f.alt * 10) / 10 : null, f.time, Math.round(f.acc)]);
+  recDirty++;
+  persistRec();
+  scheduleTrackRedraw();
+}
+function updateRecUI() {
+  const on = !!(S.rec && recTrack);
+  $('recBtn').classList.toggle('recording', on);
+  $('recChip').classList.toggle('hidden', !on);
+  $('recIdle').classList.toggle('hidden', on);
+  $('recActive').classList.toggle('hidden', !on);
+  if (!on) return;
+  const st = T.trackStats(recTrack);
+  const live = recTrack.kind === 'search';
+  $('recChip').classList.toggle('search', live);
+  const time = fmtDur((Date.now() - recTrack.created) / 1000);
+  $('recChipText').textContent = `${S.rec.paused ? 'PAUSED' : live ? 'SEARCH' : 'REC'} ${G.fmtDistance(st.dist, S.units)} · ${live ? fmtArea(st.area) : time}`;
+  $('recLiveName').textContent = recTrack.name;
+  $('recLiveStats').textContent = live
+    ? `${recTrack.widthYd} yd wide · ${fmtArea(st.area)} covered · ${G.fmtDistance(st.dist, S.units)} walked · ${time}`
+    : `${G.fmtDistance(st.dist, S.units)} · ${G.fmtElevDelta(st.gain, S.units)} climb · ${time}`;
+  $('recPause').textContent = S.rec.paused ? 'Resume' : 'Pause';
+}
+setInterval(() => { if (S.rec) updateRecUI(); }, 1000);
+
+async function startRecording(kind) {
+  if (S.rec) return;
+  const t = T.newTrack(kind, { name: $('recName').value.trim() || undefined, widthYd: S.searchWidthYd });
+  tracks.unshift(t);
+  recTrack = t;
+  S.rec = { id: t.id, paused: false }; save();
+  await T.saveTrack(t);
+  $('recName').value = '';
+  if (sensors.fix && Date.now() - sensors.fix.time < 15000) recordFix(sensors.fix);
+  keepAwake(); updateRecUI(); renderTrackList(); refreshTracks();
+  closeSheets();
+  toast(kind === 'search' ? `Grid search started: ${t.widthYd} yd swath. Keep the app open.` : 'Recording track. Keep the app open.', 3500);
+}
+async function stopRecording() {
+  if (!recTrack) return;
+  recTrack.ended = Date.now();
+  await persistRec(true);
+  const st = T.trackStats(recTrack);
+  const msg = recTrack.kind === 'search'
+    ? `Saved: ${fmtArea(st.area)} searched, ${G.fmtDistance(st.dist, S.units)} walked`
+    : `Saved: ${G.fmtDistance(st.dist, S.units)}, ${G.fmtElevDelta(st.gain, S.units)} climb`;
+  recTrack = null; S.rec = null; save();
+  keepAwake(); updateRecUI(); renderTrackList(); refreshTracks();
+  toast(msg, 4000);
+}
+function trackSummary(t) {
+  const st = T.trackStats(t);
+  if (t.kind === 'search') return `${t.widthYd} yd · ${fmtArea(st.area)} · ${G.fmtDistance(st.dist, S.units)}`;
+  return `${G.fmtDistance(st.dist, S.units)} · ${G.fmtElevDelta(st.gain, S.units)} · ${fmtDur(st.elapsed)}`;
+}
+function renderTrackList() {
+  const ul = $('trackList');
+  ul.innerHTML = '';
+  if (!tracks.length) { ul.innerHTML = '<li class="muted small">No tracks yet. Record one below, or start a grid search to paint where you have looked.</li>'; return; }
+  // Newest at the bottom, nearest your thumb.
+  for (const t of [...tracks].reverse()) {
+    const li = document.createElement('li');
+    li.innerHTML = `<span class="trk-swatch ${t.kind}" style="background:${t.color}"></span><span class="grow"><b></b><small></small></span><button class="btn small trk-eye"></button>`;
+    li.querySelector('b').textContent = (S.rec && S.rec.id === t.id ? '● ' : '') + t.name;
+    li.querySelector('small').textContent = `${t.kind === 'search' ? 'Grid search' : 'Track'} · ${new Date(t.created).toLocaleDateString()} · ${trackSummary(t)}`;
+    const eye = li.querySelector('.trk-eye');
+    eye.textContent = t.hidden ? 'Show' : 'Hide';
+    eye.addEventListener('click', async ev => { ev.stopPropagation(); t.hidden = !t.hidden; await T.saveTrack(t); refreshTracks(); renderTrackList(); });
+    li.addEventListener('click', () => openTrack(t.id));
+    ul.appendChild(li);
+  }
+  const body = ul.closest('.sheet-body');
+  requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
+}
+function renderWidthChips() {
+  const box = $('widthChips');
+  box.innerHTML = '';
+  for (const w of [15, 20, 30, 50, 75, 100]) {
+    const b = document.createElement('button');
+    b.textContent = `${w} yd`;
+    b.classList.toggle('on', S.searchWidthYd === w);
+    b.addEventListener('click', () => { S.searchWidthYd = w; save(); renderWidthChips(); });
+    box.appendChild(b);
+  }
+}
+function openTrack(id) {
+  const t = tracks.find(x => x.id === id); if (!t) return;
+  trkOpenId = id;
+  $('trkName').value = t.name;
+  const st = T.trackStats(t);
+  const cells = [
+    ['Distance', G.fmtDistance(st.dist, S.units)],
+    ['Climb', G.fmtElevDelta(st.gain, S.units)],
+    ['Descent', st.loss ? G.fmtElevDelta(-st.loss, S.units) : '—'],
+    ['Total time', fmtDur(st.elapsed)],
+    ['Moving time', fmtDur(st.moving)],
+    ['Avg moving', fmtSpeed(st.avgSpeed)],
+    ['High point', G.fmtElev(st.maxAlt, S.units)],
+    ['Low point', G.fmtElev(st.minAlt, S.units)],
+    t.kind === 'search' ? ['Area searched', fmtArea(st.area)] : ['GPS points', String(st.points)],
+  ];
+  $('trkStats').innerHTML = cells.map(([k, v]) => `<div><span>${k}</span><b>${v}</b></div>`).join('');
+  const box = $('trkColors');
+  box.innerHTML = '';
+  for (const c of [...T.TRACK_COLORS, T.SEARCH_COLOR, '#F2F1EA']) {
+    const b = document.createElement('button');
+    b.className = 'swatch'; b.style.background = c; b.setAttribute('aria-label', 'Track color');
+    b.classList.toggle('on', t.color === c);
+    b.addEventListener('click', async () => { t.color = c; await T.saveTrack(t); refreshTracks(); openTrack(id); });
+    box.appendChild(b);
+  }
+  $('trkDelete').textContent = 'Delete';
+  openSheet('sheetTrack');
+}
+function trackBounds(t) {
+  const pts = t.segments.flat();
+  if (!pts.length) return null;
+  const lons = pts.map(p => p[0]), lats = pts.map(p => p[1]);
+  return [[Math.min(...lons), Math.min(...lats)], [Math.max(...lons), Math.max(...lats)]];
+}
+$('recBtn').addEventListener('click', () => { renderWidthChips(); renderTrackList(); updateRecUI(); openSheet('sheetRec'); });
+$('recChip').addEventListener('click', () => $('recBtn').click());
+$('startTrack').addEventListener('click', () => startRecording('track'));
+$('startSearch').addEventListener('click', () => startRecording('search'));
+$('recPause').addEventListener('click', async () => {
+  if (!S.rec) return;
+  S.rec.paused = !S.rec.paused; save();
+  if (!S.rec.paused) recTrack.segments.push([]); // resume starts a new piece, no straight line across the gap
+  await persistRec(true); updateRecUI();
+});
+$('recStop').addEventListener('click', e => {
+  if (e.target.textContent !== 'Tap to confirm') { e.target.textContent = 'Tap to confirm'; setTimeout(() => { e.target.textContent = 'Stop & save'; }, 4000); return; }
+  e.target.textContent = 'Stop & save';
+  stopRecording();
+});
+$('trkName').addEventListener('change', async e => { const t = tracks.find(x => x.id === trkOpenId); if (t && e.target.value.trim()) { t.name = e.target.value.trim(); await T.saveTrack(t); } });
+$('trkShow').addEventListener('click', async () => {
+  const t = tracks.find(x => x.id === trkOpenId); if (!t) return;
+  t.hidden = false; await T.saveTrack(t); refreshTracks();
+  const b = trackBounds(t); closeSheets();
+  if (b) { follow = false; map.fitBounds(b, { padding: 60, maxZoom: 17 }); }
+});
+$('trkHide').addEventListener('click', async () => { const t = tracks.find(x => x.id === trkOpenId); if (t) { t.hidden = true; await T.saveTrack(t); refreshTracks(); closeSheets(); } });
+$('trkShare').addEventListener('click', async () => {
+  const t = tracks.find(x => x.id === trkOpenId); if (!t) return;
+  const file = new File([T.trackGPX(t)], `${t.name.replace(/[^\w\- ]+/g, '').trim() || 'track'}.gpx`, { type: 'application/gpx+xml' });
+  try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: t.name }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+});
+$('trkDelete').addEventListener('click', async e => {
+  if (e.target.textContent === 'Delete') { e.target.textContent = 'Tap to confirm'; return; }
+  if (S.rec && S.rec.id === trkOpenId) { toast('Stop recording first'); return; }
+  tracks = tracks.filter(x => x.id !== trkOpenId);
+  await T.deleteTrack(trkOpenId); refreshTracks(); closeSheets(); toast('Track deleted');
+});
+async function initTracks() {
+  tracks = await T.allTracks();
+  if (S.rec) {
+    recTrack = tracks.find(t => t.id === S.rec.id) || null;
+    if (!recTrack) { S.rec = null; save(); }
+    else { recTrack.segments.push([]); toast(`Still recording "${recTrack.name}"`, 3000); keepAwake(); }
+  }
+  refreshTracks(); updateRecUI();
+}
+
 // ---------------- network / startup ----------------
 window.addEventListener('online', () => { online = true; updateStatus(); reloadAllLayers(); });
 window.addEventListener('offline', () => { online = false; updateStatus(); });
@@ -1005,6 +1225,7 @@ map.on('load', async () => {
   refreshParcels();
   initUnits();
   storedWater = await loadAllStoredWater(); refreshWater();
+  await initTracks();
   if (S.nav && navTarget()) updateNav(); else S.nav = null;
   loadViewParcels();
   loadViewWater();
