@@ -82,8 +82,8 @@ const CONTOUR_LAYERS = CT_BANDS.flatMap((b, i) => [
     layout: { visibility: 'none', 'line-join': 'round' }, paint: { 'line-color': '#7A4B1E', 'line-opacity': 0.95, 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1, 16, 1.8, 18, 2.4] } },
   { id: `ct-label-${i}`, type: 'symbol', source: 'contour2', 'source-layer': 'Contour', filter: b.main, minzoom: Math.max(b.min, 12), maxzoom: b.max,
     layout: { visibility: 'none', 'symbol-placement': 'line', 'text-field': ['concat', ['to-string', ['get', 'Contour']], ' ', ['coalesce', ['get', 'Unit'], '']],
-      'text-font': ['Arial Italic'], 'text-size': 11, 'symbol-spacing': 350, 'text-max-angle': 30 },
-    paint: { 'text-color': '#6B3F14', 'text-halo-color': '#FFFFFF', 'text-halo-width': 1.4 } },
+      'text-font': ['Arial Italic'], 'text-size': 12.5, 'symbol-spacing': 350, 'text-max-angle': 30 },
+    paint: { 'text-color': '#6B3F14', 'text-halo-color': '#FFFFFF', 'text-halo-width': 2 } },
 ]);
 
 const map = new maplibregl.Map({
