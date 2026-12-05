@@ -992,8 +992,12 @@ setupSlider({
 window.addEventListener('online', () => { online = true; updateStatus(); reloadAllLayers(); });
 window.addEventListener('offline', () => { online = false; updateStatus(); });
 
+// MapLibre opens the credits box on its own at start-up; close it once the map settles.
+const collapseCredits = () => { const ac = attribCtl._container; if (ac) { ac.classList.remove('maplibregl-compact-show'); ac.removeAttribute('open'); } };
+map.once('idle', collapseCredits);
+map.on('resize', () => setTimeout(collapseCredits, 0));
 map.on('load', async () => {
-  const ac = attribCtl._container; if (ac) ac.classList.remove('maplibregl-compact-show');
+  collapseCredits();
   applyLayers();
   await addIconsToMap(map);
   await loadWaypoints();
