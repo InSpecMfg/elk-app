@@ -58,9 +58,10 @@
 
 <!-- Shown only while navigating; sits beside the dock -->
 <div id="navCard" class="nav-card hidden">
-  <button id="navCardOpen" class="nav-card-main" aria-label="Open navigation arrow">
-    <span id="navCardName" class="muted">—</span>
-    <span id="navCardDist" class="big-num">—</span>
+  <button id="navCardOpen" class="nav-card-main" aria-label="Back to the navigation arrow">
+    <svg class="mini-arrow" viewBox="0 0 40 40" aria-hidden="true"><g id="navMiniArrow" transform="rotate(0 20 20)"><path d="M20 4 L31 33 L20 26 L9 33 Z" fill="#FF6B1A" stroke="#fff" stroke-width="2" stroke-linejoin="round"/></g></svg>
+    <span class="nav-card-text"><span id="navCardName" class="muted">—</span><span id="navCardDist" class="big-num">—</span></span>
+    <span class="nav-card-go">Arrow ›</span>
   </button>
   <button id="navCardStop" class="rb small" aria-label="Stop navigating">✕</button>
 </div>
@@ -320,9 +321,12 @@
   <div class="row3">
     <button class="btn" id="navTruck">Truck</button>
     <button class="btn" id="navCamp">Camp</button>
-    <button class="btn" id="navMap">Map</button>
+    <button class="btn" id="navList">Waypoints</button>
   </div>
-  <button class="btn light big-btn" id="navStop">Stop navigation</button>
+  <div class="row2 nav-bottom">
+    <button class="btn" id="navStop">Stop</button>
+    <button class="btn light big-btn" id="navMap">Show map ›</button>
+  </div>
 </section>
 
 <!-- Panic overlay: reading at the top, every control at the bottom -->

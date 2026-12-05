@@ -703,7 +703,10 @@ function renderList() {
   const body = ul.closest('.sheet-body');
   requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; });
 }
-$('pointsBtn').addEventListener('click', () => { $('wptSearch').value = ''; renderList(); openSheet('sheetPoints'); });
+$('pointsBtn').addEventListener('click', () => {
+  if (navTarget()) { showNavArrow(); return; } // while navigating, Go to jumps back to the arrow
+  $('wptSearch').value = ''; renderList(); openSheet('sheetPoints');
+});
 $('wptSearch').addEventListener('input', renderList);
 $('shareAllBtn').addEventListener('click', () => {
   const list = listFilter === 'all' ? waypoints : waypoints.filter(p => p.type === listFilter);
@@ -811,6 +814,7 @@ function startNav(id) {
 }
 function stopNav() {
   S.nav = null; save();
+  $('pointsBtn').classList.remove('navigating');
   $('navView').classList.add('hidden');
   $('navCard').classList.add('hidden');
   map.getSource('navline') && map.getSource('navline').setData(emptyFC());
@@ -822,6 +826,7 @@ function updateNav() {
   $('navName').textContent = t.name;
   $('navCardName').textContent = `To ${t.name}`;
   $('navCard').classList.remove('hidden');
+  $('pointsBtn').classList.add('navigating');
   const f = sensors.fix;
   if (!f) { $('navDist').textContent = '—'; $('navCardDist').textContent = 'Waiting for GPS'; return; }
   const d = G.distanceM(f.lat, f.lon, t.lat, t.lon);
@@ -837,8 +842,12 @@ function updateNav() {
   updateNavArrow(d);
 }
 function updateNavArrow(dist) {
-  if (navBearing == null || $('navView').classList.contains('hidden')) return;
+  if (navBearing == null) return;
   const h = trueHeading(S.decl);
+  // Mini arrow on the map card points the same way as the big one.
+  const relMini = h == null ? navBearing : G.norm180(navBearing - h);
+  $('navMiniArrow').setAttribute('transform', `rotate(${relMini.toFixed(1)} 20 20)`);
+  if ($('navView').classList.contains('hidden')) return;
   $('navNoCompass').classList.toggle('hidden', h != null);
   const rel = h == null ? navBearing : G.norm180(navBearing - h);
   $('navArrow').setAttribute('transform', `translate(150 150) rotate(${rel.toFixed(1)})`);
@@ -856,8 +865,11 @@ function navToType(type) {
 }
 $('navStop').addEventListener('click', stopNav);
 $('navCardStop').addEventListener('click', stopNav);
-$('navCardOpen').addEventListener('click', () => { $('navView').classList.remove('hidden'); updateNav(); });
-$('navMap').addEventListener('click', () => $('navView').classList.add('hidden'));
+$('navCardOpen').addEventListener('click', () => showNavArrow());
+// Map <-> arrow: "Show map" on the arrow screen, the card or the Go to button on the map.
+function showNavArrow() { if (!navTarget()) return; closeSheets(); $('navView').classList.remove('hidden'); updateNav(); }
+$('navMap').addEventListener('click', () => { $('navView').classList.add('hidden'); follow = true; followCamera(); });
+$('navList').addEventListener('click', () => { $('navView').classList.add('hidden'); $('wptSearch').value = ''; renderList(); openSheet('sheetPoints'); });
 $('navTruck').addEventListener('click', () => navToType('truck'));
 $('navCamp').addEventListener('click', () => navToType('camp'));
 

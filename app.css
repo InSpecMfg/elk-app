@@ -44,8 +44,8 @@ body.left-hand #dock{right:auto;left:6px;flex-direction:row-reverse}
 .mode-btn.active{background:var(--orange);color:#1B1F1A}
 
 /* bottom */
-.nav-card{position:fixed;bottom:calc(var(--sb) + 8px);left:6px;right:122px;z-index:6;display:flex;align-items:center;gap:6px;background:rgba(20,23,19,.9);border-radius:12px;padding:4px 4px 4px 10px}
-body.left-hand .nav-card{left:122px;right:6px}
+.nav-card{position:fixed;bottom:calc(var(--sb) + 8px);left:6px;right:140px;z-index:6;display:flex;align-items:center;gap:6px;background:rgba(20,23,19,.9);border-radius:12px;padding:4px 4px 4px 10px}
+body.left-hand .nav-card{left:140px;right:6px}
 .nav-card-main{flex:1;min-width:0;display:flex;flex-direction:column;align-items:flex-start;background:none;border:0;padding:2px 0;text-align:left}
 .nav-card .big-num{font-size:17px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .nav-card-main .muted{font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
@@ -207,3 +207,15 @@ h2{font-size:17px;margin:14px 0 8px}
 .scale-bar i{flex:1;background:#fff}
 .scale-bar i:nth-child(odd){background:#1B1F1A}
 .maplibregl-ctrl-attrib{display:none}
+
+/* Navigation card on the map: tap to go back to the arrow */
+.nav-card{border:1.5px solid var(--orange)}
+.nav-card-main{flex-direction:row!important;align-items:center!important;gap:8px;color:var(--ink)}
+.mini-arrow{width:34px;height:34px;flex:none}
+#navMiniArrow{transition:transform .25s linear}
+.nav-card-text{display:flex;flex-direction:column;min-width:0;flex:1}
+.nav-card-go{flex:none;background:var(--orange);color:#1B1F1A;font:800 13px system-ui;border-radius:8px;padding:6px 8px}
+.rb.navigating{box-shadow:0 0 0 3px var(--orange);color:var(--orange)}
+.nav-bottom{grid-template-columns:1fr 2fr}
+.nav-bottom .big-btn{min-height:50px}
+#navStop{min-height:50px}
