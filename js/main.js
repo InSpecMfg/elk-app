@@ -144,7 +144,7 @@ const map = new maplibregl.Map({
       { id: 'navline', type: 'line', source: 'navline', paint: { 'line-color': '#FF6B1A', 'line-width': 3, 'line-dasharray': [1.5, 1.5] } },
       { id: 'wpts', type: 'symbol', source: 'wpts', layout: {
         'icon-image': ['get', 'icon'], 'icon-allow-overlap': true, 'icon-ignore-placement': true,
-        'icon-size': ['interpolate', ['linear'], ['zoom'], 7, 0.55, 12, 0.85, 15, 1.1] } },
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 6, 0.6, 10, 0.85] } },
     ],
   },
   center: S.view.center, zoom: S.view.zoom, maxZoom: 19, minZoom: 4,
