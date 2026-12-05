@@ -2,7 +2,7 @@ import { db, uid } from './db.js';
 import * as G from './geo.js';
 import { LAYERS, DL_GROUPS, GLYPHS, tileTemplate, registerProtocol, estimate, downloadArea, deleteArea, storageInfo, requestPersist, sourceMaxzoom, sourceTileSize, tileStats, clearBrowseCache } from './tiles.js';
 import { fetchWater, saveAreaWater, loadAllStoredWater, waterLabels } from './water.js';
-import { fetchParcels, saveAreaParcels, loadAllStoredParcels, intersectsCO } from './parcels.js';
+import { fetchParcels, saveAreaParcels, loadAllStoredParcels, statesFor, stateById, isBusiness } from './parcels.js';
 import { TYPES, typeById, parseFile, dedupe, toGPX } from './importers.js';
 import { loadUnits, unitAt, labelPoints, labelPoint } from './units.js';
 import * as T from './tracks.js';
@@ -152,20 +152,28 @@ const map = new maplibregl.Map({
   dragRotate: false, pitchWithRotate: false, touchPitch: false,
 });
 map.touchZoomRotate.disableRotation();
-// Scale bar and credits sit small in the top right, so both bottom corners
-// are either your thumb dock or open map.
-const scaleCtl = new maplibregl.ScaleControl({ unit: S.units === 'metric' ? 'metric' : 'imperial' });
-const attribCtl = new maplibregl.AttributionControl({ compact: true });
-function placeControls() {
-  try { map.removeControl(scaleCtl); map.removeControl(attribCtl); } catch { }
-  map.addControl(attribCtl, 'top-right');
-  map.addControl(scaleCtl, 'top-right');
-  const ac = attribCtl._container;
-  if (ac && !ac._toggleBound) { ac._toggleBound = true; ac.addEventListener('click', () => ac.classList.toggle('user-open')); }
-  // Start the credits collapsed (an "i" button) so they don't cover the map.
-  const c = attribCtl._container;
-  if (c) { c.classList.remove('maplibregl-compact-show'); c.removeAttribute('open'); }
+// Scale bar (top right). Map credits are listed in Menu instead of on the map.
+function niceStep(v) {
+  const p = 10 ** Math.floor(Math.log10(v)), n = v / p;
+  return (n >= 5 ? 5 : n >= 2 ? 2 : 1) * p;
 }
+function updateScale() {
+  const c = map.getCenter();
+  const mPerPx = 78271.517 * Math.cos(c.lat * Math.PI / 180) / 2 ** map.getZoom();
+  const maxPx = 110;
+  let label, px;
+  if (S.units === 'metric') {
+    const m = niceStep(mPerPx * maxPx);
+    px = m / mPerPx; label = m >= 1000 ? `${m / 1000} km` : `${m} m`;
+  } else {
+    const ft = mPerPx * maxPx * 3.28084;
+    if (ft >= 2640) { const mi = niceStep(ft / 5280); px = mi * 1609.344 / mPerPx; label = `${mi} mi`; }
+    else { const f = niceStep(ft); px = f / 3.28084 / mPerPx; label = `${f.toLocaleString()} ft`; }
+  }
+  $('scaleBar').style.width = `${Math.round(px)}px`;
+  $('scaleText').textContent = label;
+}
+function placeControls() {}
 function applyHand() {
   document.body.classList.toggle('left-hand', S.hand === 'left');
   document.querySelectorAll('#handSeg button').forEach(b => b.classList.toggle('on', b.dataset.hand === S.hand));
@@ -307,7 +315,7 @@ async function loadViewParcels() {
   if (!S.ovParcels || !online || map.getZoom() < 13) return;
   const b = map.getBounds();
   const bbox = [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()];
-  if (!intersectsCO(bbox)) return;
+  if (!statesFor(bbox).length) return;
   if (parcelFetchAbort) parcelFetchAbort.abort();
   parcelFetchAbort = new AbortController();
   try {
@@ -320,16 +328,46 @@ async function loadViewParcels() {
   }
 }
 
+// Hunting-permission letter from the public tax-roll record (owner + mailing address).
+function permissionLetter(p) {
+  const st = stateById(p.st);
+  const me = S.name || '[Your name]';
+  const parts = [
+    p.owner, p.owner2, p.addr, '',
+    `Dear ${p.owner ? p.owner.split(/[&,]/)[0].trim() : 'Landowner'},`, '',
+    `My name is ${me}. I'm writing to ask permission to hunt elk on your land in ${p.county ? p.county + ' County' : ''}${st ? ', ' + st.name : ''}` +
+      `${p.pid ? ` (parcel ${p.pid}${p.acres ? `, about ${Math.round(p.acres)} acres` : ''})` : ''}.`, '',
+    `I'm a careful, ethical hunter. I'll follow every rule you set, close gates, stay off roads and areas you name, pack out everything, and I'm glad to sign a liability waiver. ` +
+      `If you'd like, I'm happy to help with fence work or anything else on the place.`, '',
+    `You can reach me at [your phone] or [your email]. Thank you for considering it.`, '',
+    'Sincerely,', me,
+  ];
+  return parts.filter((l, i) => !(l === '' && parts[i - 1] === '')).join('\n');
+}
 function parcelPopup(f, lngLat) {
   const p = f.properties;
+  const st = stateById(p.st);
+  const esc = v => String(v).replace(/[<>&"]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
   const el = document.createElement('div');
-  el.style.cssText = 'color:#141713;font:14px system-ui;max-width:240px';
-  const line = (label, v) => v ? `<div><span style="color:#555">${label}</span> ${String(v).replace(/[<>&]/g, '')}</div>` : '';
-  el.innerHTML = `<b style="font-size:16px">${(p.owner || 'Owner not listed').replace(/[<>&]/g, '')}</b>
+  el.style.cssText = 'color:#141713;font:14px system-ui;max-width:250px';
+  const line = (label, v) => v ? `<div><span style="color:#555">${label}</span> ${esc(v)}</div>` : '';
+  const btn = 'display:inline-block;margin:6px 6px 0 0;padding:6px 9px;border-radius:8px;border:0;background:#1B1F1A;color:#fff;font:600 13px system-ui;text-decoration:none';
+  el.innerHTML = `<b style="font-size:16px">${esc(p.owner || 'Owner not listed')}</b>
     ${line('', p.owner2)}${line('Mail:', p.addr)}${line('Acres:', p.acres ? Number(p.acres).toFixed(1) : '')}
     ${line('County:', p.county)}${line('Parcel:', p.pid)}${line('Use:', p.use)}
-    <div style="color:#777;font-size:12px;margin-top:4px">County assessor data via Colorado OIT. May be out of date.</div>`;
-  new maplibregl.Popup({ closeButton: true, maxWidth: '260px' }).setLngLat(lngLat).setDOMContent(el).addTo(map);
+    <div>${p.addr ? `<button data-a="copy" style="${btn}">Copy address</button>` : ''}<button data-a="letter" style="${btn}">Permission letter</button>
+    ${isBusiness(p.owner) && st && st.sos ? `<a href="${st.sos}" target="_blank" rel="noopener" style="${btn}">Business registry</a>` : ''}</div>
+    <div style="color:#777;font-size:12px;margin-top:6px">County tax-roll data${st ? ` (${esc(st.name)})` : ''}. May be out of date.</div>`;
+  el.querySelector('[data-a=letter]').addEventListener('click', async () => {
+    const text = permissionLetter(p);
+    try { if (navigator.share) { await navigator.share({ title: 'Hunting permission request', text }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(text); toast('Letter copied. Paste it into a note or email.'); } catch { toast('Could not copy'); }
+  });
+  const cp = el.querySelector('[data-a=copy]');
+  if (cp) cp.addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText([p.owner, p.owner2, p.addr].filter(Boolean).join('\n')); toast('Mailing address copied'); } catch { toast('Could not copy'); }
+  });
+  new maplibregl.Popup({ closeButton: true, maxWidth: '270px' }).setLngLat(lngLat).setDOMContent(el).addTo(map);
 }
 
 // ---------------- position / heading ----------------
@@ -353,15 +391,26 @@ function updateStatus() {
   $('statusText').textContent = notes.join(' · ');
 }
 
+// Today's high and low altitude, kept per calendar day. Readings with poor
+// vertical accuracy are skipped so one bad fix can't set a fake record.
+const todayKey = () => { const d = new Date(); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+let dayAlt = (() => { try { const v = JSON.parse(localStorage.getItem('dayAlt') || 'null'); return v && v.day === todayKey() ? v : null; } catch { return null; } })();
+function noteAltitude(f) {
+  if (!f || f.alt == null || !isFinite(f.alt)) return;
+  if (f.altAcc != null && f.altAcc > 25) return;
+  if (f.acc > 50) return;
+  if (!dayAlt || dayAlt.day !== todayKey()) dayAlt = { day: todayKey(), min: f.alt, max: f.alt };
+  else { dayAlt.min = Math.min(dayAlt.min, f.alt); dayAlt.max = Math.max(dayAlt.max, f.alt); }
+  try { localStorage.setItem('dayAlt', JSON.stringify(dayAlt)); } catch { }
+}
 function updateCoordBar() {
   const f = sensors.fix;
-  $('coordText').textContent = f ? G.fmtCoord(f.lat, f.lon, S.coordFmt) : 'Waiting for GPS…';
-  $('altText').textContent = f ? `Alt ${G.fmtElev(f.alt, S.units)}` : 'Alt —';
-  $('accText').textContent = f ? `±${Math.round(f.acc)} m` : '±—';
-  const h = trueHeading(S.decl);
-  $('headText').textContent = h == null ? 'No compass' : `${Math.round(h)}° ${G.cardinal(h)}`;
+  noteAltitude(f);
+  $('altText').textContent = f && f.alt != null ? G.fmtElev(f.alt, S.units) : (f ? 'No altitude' : 'No GPS');
+  const d = dayAlt && dayAlt.day === todayKey() ? dayAlt : null;
+  $('dayAlt').textContent = d ? `Low ${G.fmtElev(d.min, S.units)} · High ${G.fmtElev(d.max, S.units)}` : '';
   const u = f && unitsFC ? unitAt(unitsFC, f.lon, f.lat) : null;
-  $('unitText').textContent = u ? ` · ${u.label} ${u.unit}` : '';
+  $('unitText').textContent = u ? `${u.label} ${u.unit}` : '';
 }
 
 let lastBearingSet = 0;
@@ -484,13 +533,8 @@ function loadViewWater() {
   }, 350);
 }
 
-$('coordBar').addEventListener('click', () => {
-  const i = G.COORD_FORMATS.indexOf(S.coordFmt);
-  S.coordFmt = G.COORD_FORMATS[(i + 1) % G.COORD_FORMATS.length]; save();
-  updateCoordBar();
-  const f = sensors.fix;
-  if (f && navigator.clipboard) navigator.clipboard.writeText(G.fmtCoord(f.lat, f.lon, S.coordFmt)).then(() => toast('Coordinates copied'), () => {});
-});
+map.on('move', updateScale);
+map.on('load', updateScale);
 
 // ---------------- sheets ----------------
 const SHEETS = ['sheetLayers', 'sheetMark', 'sheetPoints', 'sheetWpt', 'sheetDownload', 'sheetMenu', 'sheetRec', 'sheetTrack'];
@@ -837,7 +881,7 @@ function updateDlBox() {
   map.getSource('dlbox').setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [[w, s], [e, s], [e, n], [w, n], [w, s]] } });
   const est = estimate(dlBBox, dlLayers(), +$('dlMaxZ').value);
   const wMi = G.distanceM(s, w, s, e) / 1609.344, hMi = G.distanceM(s, w, n, w) / 1609.344;
-  const extras = [$('dlWater').checked ? 'water' : '', $('dlParcels').checked && intersectsCO(dlBBox) ? 'parcels' : ''].filter(Boolean);
+  const extras = [$('dlWater').checked ? 'water' : '', $('dlParcels').checked && statesFor(dlBBox).length ? 'parcels' : ''].filter(Boolean);
   const parcels = extras.length ? ` + ${extras.join(' + ')}` : '';
   const tooBig = est.tiles > 40000 || est.mb > 3000;
   $('dlEstimate').textContent = `${wMi.toFixed(1)} × ${hMi.toFixed(1)} mi · ${est.tiles.toLocaleString()} tiles · about ${Math.round(est.mb)} MB${parcels}` + (tooBig ? ' — too big, zoom in or lower detail' : '');
@@ -897,7 +941,7 @@ $('dlStart').addEventListener('click', async () => {
         storedWater = await loadAllStoredWater(); refreshWater();
       } catch (e) { if (e.name === 'AbortError') throw e; toast('Maps saved, but rivers and lakes failed: ' + e.message, 5000); }
     }
-    if ($('dlParcels').checked && intersectsCO(bbox)) {
+    if ($('dlParcels').checked && statesFor(bbox).length) {
       setP(100, 'Downloading parcel owners…');
       try {
         const feats = await fetchParcels(bbox, { max: 25000, signal: dlAbort.signal, onProgress: n => setP(100, `Parcels: ${n.toLocaleString()}`) });
@@ -1213,11 +1257,7 @@ window.addEventListener('online', () => { online = true; updateStatus(); reloadA
 window.addEventListener('offline', () => { online = false; updateStatus(); });
 
 // MapLibre opens the credits box on its own at start-up; close it once the map settles.
-const collapseCredits = () => { const ac = attribCtl._container; if (ac) { ac.classList.remove('maplibregl-compact-show'); ac.removeAttribute('open'); } };
-map.once('idle', collapseCredits);
-map.on('resize', () => setTimeout(collapseCredits, 0));
 map.on('load', async () => {
-  collapseCredits();
   applyLayers();
   await addIconsToMap(map);
   await loadWaypoints();

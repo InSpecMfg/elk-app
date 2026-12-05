@@ -34,6 +34,10 @@ No build step: plain HTML, CSS and JavaScript, with MapLibre GL and fflate kept 
 | Satellite HD | USGS NAIP Plus image service (`imagery.nationalmap.gov`) | Free, public domain |
 | Contours, roads | USGS (`carto.nationalmap.gov`) | Free |
 | Forest Service roads | USFS MVUM (`apps.fs.usda.gov`) | Free |
+| MT parcels & owners | Montana State Library cadastral (`gisservice.mt.gov`) | Free |
+| WI parcels & owners | Wisconsin statewide parcels V12 | Free |
+| NC parcels & owners | NC OneMap parcels | Free |
+| AR parcels & owners | Arkansas GIS Office cadastre | Free |
 | CO hunt units (GMU) | CPW `CPWAdminData` FeatureServer layer 6 | Free |
 | Rivers & lakes | USGS NHD (`hydro.nationalmap.gov`) | Free |
 | State lines | US Census via us-atlas, `data/states.geojson` | Free |
