@@ -138,20 +138,18 @@ const map = new maplibregl.Map({
   dragRotate: false, pitchWithRotate: false, touchPitch: false,
 });
 map.touchZoomRotate.disableRotation();
-// Scale bar and credits go on the side away from your thumb.
+// Scale bar and credits sit small in the top right, so both bottom corners
+// are either your thumb dock or open map.
 const scaleCtl = new maplibregl.ScaleControl({ unit: S.units === 'metric' ? 'metric' : 'imperial' });
 const attribCtl = new maplibregl.AttributionControl({ compact: true });
 function placeControls() {
   try { map.removeControl(scaleCtl); map.removeControl(attribCtl); } catch { }
-  const away = S.hand === 'left' ? 'right' : 'left';
-  map.addControl(scaleCtl, `bottom-${away}`);
-  map.addControl(attribCtl, `bottom-${away}`);
+  map.addControl(attribCtl, 'top-right');
+  map.addControl(scaleCtl, 'top-right');
   // Start the credits collapsed (an "i" button) so they don't cover the map.
   const c = attribCtl._container;
   if (c) { c.classList.remove('maplibregl-compact-show'); c.removeAttribute('open'); }
 }
-// Keep the side buttons just above the bottom panel, whatever its height.
-new ResizeObserver(() => document.documentElement.style.setProperty('--bottomH', `${$('bottom').offsetHeight}px`)).observe($('bottom'));
 function applyHand() {
   document.body.classList.toggle('left-hand', S.hand === 'left');
   document.querySelectorAll('#handSeg button').forEach(b => b.classList.toggle('on', b.dataset.hand === S.hand));
@@ -327,14 +325,16 @@ function heading() {
 function updateStatus() {
   const f = sensors.fix;
   const dot = $('gpsDot');
-  let gps;
-  if (!f) { dot.className = 'dot warn'; gps = sensors.gpsError ? 'GPS off — allow location' : 'Finding GPS…'; }
+  // Dot color = GPS quality. Text only appears when something needs attention.
+  const notes = [];
+  if (!f) { dot.className = 'dot warn'; notes.push(sensors.gpsError ? 'GPS off' : 'No GPS yet'); }
   else {
     const age = (Date.now() - f.time) / 1000;
     dot.className = 'dot ' + (age > 30 ? 'bad' : f.acc > 30 ? 'warn' : 'ok');
-    gps = `GPS ±${Math.round(f.acc)} m`;
+    if (age > 30) notes.push('GPS stale');
   }
-  $('statusText').textContent = `${gps} · ${online ? 'Online' : 'Offline'}`;
+  if (!online) notes.push('Offline');
+  $('statusText').textContent = notes.join(' · ');
 }
 
 function updateCoordBar() {
@@ -993,6 +993,7 @@ window.addEventListener('online', () => { online = true; updateStatus(); reloadA
 window.addEventListener('offline', () => { online = false; updateStatus(); });
 
 map.on('load', async () => {
+  const ac = attribCtl._container; if (ac) ac.classList.remove('maplibregl-compact-show');
   applyLayers();
   await addIconsToMap(map);
   await loadWaypoints();
