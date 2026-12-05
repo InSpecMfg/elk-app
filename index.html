@@ -19,7 +19,11 @@
 <div id="map" aria-label="Map"></div>
 
 <!-- SOS: always in the top-left corner, easy to find. Opens the slide-and-hold screen. -->
-<button id="sosBtn" class="rb sos-round sos-corner" aria-label="Emergency SOS">SOS</button>
+<div id="topLeft">
+  <button id="sosBtn" class="rb sos-round" aria-label="Emergency SOS">SOS</button>
+  <button id="layersBtn" class="rb" aria-label="Layers"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg></button>
+  <button id="menuBtn" class="rb" aria-label="Menu"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+</div>
 
 <!-- Read-only status, top left. Tap copies coordinates. -->
 <button id="coordBar" class="coord-bar" aria-label="Current position, tap to change coordinate format">
@@ -41,8 +45,6 @@
     <button id="centerBtn" class="rb" aria-label="Center on me"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor"/><path d="M12 1v4M12 19v4M1 12h4M19 12h4"/></svg></button>
   </div>
   <div class="dock-col">
-    <button id="menuBtn" class="rb" aria-label="Menu"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-    <button id="layersBtn" class="rb" aria-label="Layers"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M12 3l9 5-9 5-9-5z"/><path d="M3 13l9 5 9-5"/></svg></button>
     <button id="pointsBtn" class="rb" aria-label="Waypoints and go to"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 11l18-8-8 18-2-8z"/></svg></button>
     <button id="markBtn" class="rb mark" aria-label="Mark waypoint"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#1B1F1A" stroke-width="2.2" stroke-linejoin="round"><path d="M12 22s7-7.2 7-12.5A7 7 0 0 0 5 9.5C5 14.8 12 22 12 22z"/><path d="M12 6.5v6M9 9.5h6"/></svg></button>
   </div>
